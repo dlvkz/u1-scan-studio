@@ -1,0 +1,11 @@
+{
+ "mode": "step",
+ "frames": 41,
+ "step": 5.0,
+ "seconds": 91.1,
+ "extra_snapshots": 43,
+ "z": [
+  255.0,
+  55.0
+ ]
+}

@@ -1,0 +1,135 @@
+{
+ "version": "2026-11-16",
+ "plates": [
+  {
+   "key": "disc",
+   "name": "Disc",
+   "desc": "the turning disc with the marker pattern (printed face down)",
+   "file": "turntable_disc_U1.gcode",
+   "sha": "ddee2afef8581ff0",
+   "roles": {
+    "0": "dark",
+    "3": "light"
+   },
+   "grams": {
+    "0": 20.44,
+    "3": 149.08
+   },
+   "filament_used_g": [
+    20.44,
+    0.0,
+    0.0,
+    149.08
+   ],
+   "minutes": 315,
+   "nozzle_temp": [
+    220
+   ],
+   "filament_type": [
+    "PLA",
+    "PLA",
+    "PLA",
+    "PLA"
+   ],
+   "material": "PLA",
+   "variants": {
+    "PETG": {
+     "file": "turntable_disc_U1_PETG.gcode",
+     "sha": "3a9e8d8c481538d7",
+     "grams": {
+      "0": 18.77,
+      "3": 136.85
+     },
+     "filament_used_g": [
+      18.77,
+      0.0,
+      0.0,
+      136.85
+     ],
+     "minutes": 353,
+     "nozzle_temp": [
+      255
+     ],
+     "filament_type": [
+      "PETG",
+      "PETG",
+      "PETG",
+      "PETG"
+     ],
+     "bed_temp": 80
+    }
+   }
+  },
+  {
+   "key": "base",
+   "name": "Base",
+   "desc": "sits on the bed's two pins in place of the PEI sheet",
+   "file": "turntable_base_U1.gcode",
+   "sha": "80f4646b4e17987f",
+   "roles": {
+    "3": "light"
+   },
+   "grams": {
+    "3": 74.99
+   },
+   "filament_used_g": [
+    0.0,
+    0.0,
+    0.0,
+    74.99
+   ],
+   "minutes": 96,
+   "nozzle_temp": [
+    220
+   ],
+   "filament_type": [
+    "PLA",
+    "PLA",
+    "PLA",
+    "PLA"
+   ],
+   "material": "PLA",
+   "variants": {
+    "PETG": {
+     "file": "turntable_base_U1_PETG.gcode",
+     "sha": "44b9ce08156656af",
+     "grams": {
+      "3": 68.84
+     },
+     "filament_used_g": [
+      0.0,
+      0.0,
+      0.0,
+      68.84
+     ],
+     "minutes": 112,
+     "nozzle_temp": [
+      255
+     ],
+     "filament_type": [
+      "PETG",
+      "PETG",
+      "PETG",
+      "PETG"
+     ],
+     "bed_temp": 80
+    }
+   }
+  }
+ ],
+ "sliced_for": "PLA (recommended) or PETG, 0.4 mm nozzle, Snapmaker U1",
+ "roles": {
+  "dark": {
+   "label": "Marker pattern",
+   "want": "black"
+  },
+  "light": {
+   "label": "Disc and base",
+   "want": "white"
+  }
+ },
+ "recommended": {
+  "dark": "#3A3A3A",
+  "light": "#ECE7DA"
+ }
+}

@@ -1,0 +1,5 @@
+# Linux scripts: always LF, also when checked out on Windows (2026-11-23)
+*.sh text eol=lf
+u1-scan-studio text eol=lf
+# GitHub's language bar: the turntable's print files (~34 MB of G-code) are generated, not source (2026-11-24)
+*.gcode linguist-generated=true

@@ -1,0 +1,79 @@
+{
+ "pins_disc_frame": {
+  "left": [
+   -67.5,
+   125.0
+  ],
+  "right": [
+   67.5,
+   125.0
+  ],
+  "diameter": 4.0
+ },
+ "disc_axis_printer_estimate": [
+  135.0,
+  147.0
+ ],
+ "disc_top_above_bare_bed": 10.2,
+ "disc_top_above_z0": 9.2,
+ "sheet_thickness": 1.0,
+ "pocket_floor_above_z0": 6.199999999999999,
+ "notches": {
+  "v_tips": [
+   [
+    -67.5,
+    122.17157287525382
+   ],
+   [
+    67.5,
+    122.17157287525382
+   ]
+  ],
+  "back_edge_y": 127.5,
+  "finger_opening_mm": {
+   "length": 80.1,
+   "height_at_front": 7.5,
+   "ledge_depth": 4.5
+  }
+ },
+ "parts": {
+  "disc_ivory": {
+   "watertight": true,
+   "volume_cm3": 305.1,
+   "extents": [
+    264.0,
+    264.0,
+    6.0
+   ]
+  },
+  "disc_pattern": {
+   "watertight": true,
+   "volume_cm3": 16.1,
+   "extents": [
+    264.0,
+    264.0,
+    0.6
+   ]
+  },
+  "base": {
+   "watertight": true,
+   "volume_cm3": 86.9,
+   "extents": [
+    232.0,
+    268.0,
+    9.5
+   ],
+   "y_range": [
+    -140.5,
+    127.5
+   ]
+  },
+  "pin_fit_test": {
+   "extents": [
+    167.0,
+    17.3,
+    2.0
+   ]
+  }
+ }
+}

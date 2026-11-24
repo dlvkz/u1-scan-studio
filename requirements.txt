@@ -1,0 +1,25 @@
+# U1 Scan Studio: scanning, the app, and the CPU steps (tested versions, Python 3.10; Windows and Linux)
+numpy==2.2.6
+scipy==1.15.3
+opencv-python==5.0.0.93; sys_platform == "win32"
+# Linux: headless OpenCV (the full one bundles its own Qt, which breaks the app window's Qt)
+opencv-python-headless==5.0.0.93; sys_platform != "win32"
+scikit-image==0.25.2
+trimesh==5.1.0
+manifold3d==3.5.4
+rtree==1.4.1
+embreex==4.4.0
+networkx==3.1
+pymeshlab==2025.7.post1
+fast_simplification==0.2.0
+pillow==11.3.0
+fastapi==0.162.5
+uvicorn==0.54.0
+python-multipart==0.0.32
+pywebview==6.2.1
+# Linux: the app window runs on Qt WebEngine (pip wheels, no system Python bindings needed)
+PyQt6==6.9.1; sys_platform == "linux"
+PyQt6-WebEngine==6.9.0; sys_platform == "linux"
+qtpy==2.4.3; sys_platform == "linux"
+websocket-client==1.7.0
+paramiko==5.1.0

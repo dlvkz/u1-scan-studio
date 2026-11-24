@@ -1,0 +1,24 @@
+{
+ "note": "U1 toolhead outer box measured by the user (2026-11-17), nozzle-centre relative mm, printer axes (y+ = back). Gantry: back face 35 mm in FRONT of the nozzle, from 25 mm above the tip (front edge/top not measured). Supersedes the back extent of tools/toolhead_model.json (holder y +42) for turntable clearance; push planning still uses toolhead_model.json.",
+ "x": [
+  -34,
+  24
+ ],
+ "y": [
+  -65,
+  23
+ ],
+ "z_above_tip": [
+  3.5,
+  130
+ ],
+ "gantry": {
+  "y": [
+   -49,
+   -35
+  ],
+  "z_from": 25,
+  "note": "14 mm deep in Y (user), top not measured"
+ },
+ "front_drive_min_r_from_disc_axis": 98.2
+}

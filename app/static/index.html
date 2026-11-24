@@ -1,0 +1,275 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>U1 Scan Studio</title>
+<link rel="icon" type="image/svg+xml" href="/static/icon.svg">
+<link rel="icon" type="image/png" sizes="32x32" href="/static/favicon-32.png">
+<link rel="stylesheet" href="/static/style.css">
+<script type="importmap">{"imports": {"three": "/static/vendor/three.module.min.js"}}</script>
+</head>
+<body>
+<header>
+  <div class="brand">U1 Scan Studio <span id="appVer" class="ver"></span></div>
+  <nav>
+    <button data-view="setup">Setup</button>
+    <button data-view="scan" class="active">Scan</button>
+    <button data-view="scans">My scans</button>
+    <button data-view="jobs">Jobs <span id="jobBadge" class="badge hidden"></span></button>
+  </nav>
+  <div class="hstatus">
+    <span id="pChip" class="chip">printer …</span>
+    <span id="zChip" class="chip mono hidden"></span>
+    <span id="camChip" class="chip mono hidden"></span>
+    <span id="updChip" class="chip upd hidden"><a href="#" id="updOpen" title="Open the release page to download it"></a><button id="updX" title="Hide until the next version">&times;</button></span>
+    <button id="estop" class="danger" title="Klipper emergency stop: motors and heaters off at once; needs a firmware restart">E-STOP</button>
+  </div>
+</header>
+
+<main>
+<!-- ============================== SCAN: camera + guided steps (2026-11-20: "Camera & tools" merged in) -->
+<section id="view-scan" class="view active">
+  <div class="cam-col">
+    <div class="stage" id="gStage">
+      <video id="gVideo" autoplay muted playsinline></video>
+      <img id="gSnap" class="hidden" alt="">
+      <canvas id="gOverlay"></canvas>
+      <div id="gMsg" class="video-msg">connecting to the camera…</div>
+      <span id="tInfo" class="mono stage-info"></span>
+      <div class="pop-wrap stage-pop">
+        <button id="layersBtn">Overlay ▾</button>
+        <div id="layersPop" class="pop hidden">
+          <label class="check"><input type="checkbox" data-layer="keepin"> keep-in circle</label>
+          <label class="check"><input type="checkbox" data-layer="markers"> markers</label>
+          <label class="check"><input type="checkbox" data-layer="disc"> disc, pockets, axis</label>
+          <label class="check"><input type="checkbox" data-layer="drives"> drive points</label>
+          <label class="check"><input type="checkbox" data-layer="toolhead"> toolhead</label>
+          <label class="check"><input type="checkbox" data-layer="gantry"> gantry</label>
+          <hr>
+          <label>Source <select id="source"><option value="webrtc">live video</option><option value="snap">snapshots (1 fps)</option></select></label>
+          <label>Tracking <select id="trackRate"><option value="0">off</option><option value="1000">1 Hz</option><option value="500">2 Hz</option><option value="250">4 Hz</option></select></label>
+          <span id="fps" class="mono dim"></span>
+        </div>
+      </div>
+    </div>
+    <div class="recent-wrap"><div class="recent-head"><h3>Recent scans</h3><a href="#" id="recentAll">all scans →</a></div><div id="recent" class="recent"></div></div>
+  </div>
+
+  <aside class="side guide">
+    <div id="gSetup">
+      <div class="card step">
+        <h3><span class="num">1</span> Printer and turntable</h3>
+        <ul id="gChecks" class="checks"></ul>
+        <button id="gLower" class="primary hidden lowerbtn">Home, then lower bed</button>
+        <label class="check override" title="Start even if checks fail. A scan never starts while the printer prints."><input type="checkbox" id="gOverride"> <span class="warn-ic">&#9888;</span> Override checks</label>
+      </div>
+      <div class="card step">
+        <h3><span class="num">2</span> Place the object to scan</h3>
+        <p id="gPlaceMsg" class="place-msg"></p>
+        <input type="checkbox" id="gPlaced" hidden>
+        <div class="placebtns" id="gPlacedWrap"><button id="gPlacedGo" class="primary">Continue</button><button id="gPlacedUndo" class="small hidden">Undo</button></div>
+      </div>
+      <div class="card step">
+        <h3><span class="num">3</span> Detail</h3>
+        <div id="gDetail" class="choices"></div>
+        <div id="gCustom" class="custom hidden">
+          <label class="wide">Start from <select id="cBase"><option value="quick">Quick</option><option value="standard">Standard</option><option value="fine">Fine</option></select></label>
+          <div class="sub">Scan</div>
+          <label title="table angles (views) around the object">Views <input data-c="stations" type="number" min="2" max="24"></label>
+          <label title="photos per stop and height">Photos per stop <input data-c="per" type="number" min="1" max="4"></label>
+          <label title="bed height step between photos">Height step mm <input data-c="z_step" type="number" min="2" max="60"></label>
+          <label title="e.g. 0.35,0.14 or none">Exposure brackets <input data-c="brackets"></label>
+          <label title="auto: measured object height + 70 (max 255)">Top Z <input data-c="z_top" type="number" max="255" placeholder="auto"></label>
+          <label>End Z <input data-c="z_end" type="number" placeholder="auto"></label>
+          <label>Drive <select data-c="drive"><option>front</option><option>frontleft</option><option>back</option></select></label>
+          <label title="ONLY when you have checked it: nothing on the disc reaches beyond this distance from the centre">Object radius mm <input data-c="trust_r" type="number" min="0" max="120" placeholder="off"></label>
+          <label class="check wide" title="frames from the printer-side recording (faster sweeps)"><input data-c="local_rec" type="checkbox" checked> Printer-side recording</label>
+          <div class="sub">Build</div>
+          <label title="carve grid">Voxel mm <input data-c="voxel" type="number" step="0.1" min="0.3" max="2"></label>
+          <label title="training iterations">Iterations <input data-c="iters" type="number" step="500" min="500" max="20000"></label>
+          <label title="mesh grid">Mesh res mm <input data-c="res" type="number" step="0.05" min="0.15" max="1"></label>
+          <label title="training pixels kept (millions; up to 60 stay on the GPU)">Pixels M <input data-c="budget" type="number" min="5" max="200"></label>
+          <label title="2 = bake the movement corrections and build again">Passes <input data-c="passes" type="number" min="1" max="3"></label>
+          <button id="cReset" class="wide small" type="button">Reset to the preset</button>
+          <button id="refBtn" class="wide small" type="button" title="Disc EMPTY: the same table angles without the object">Empty-disc reference pass…</button>
+        </div>
+      </div>
+      <div class="card step">
+        <h3><span class="num">4</span> Start</h3>
+        <label class="lbl">Name <input id="gName" pattern="[A-Za-z0-9_\-]+" maxlength="60"></label>
+        <label class="check"><input type="checkbox" id="gAuto" checked> Build the 3-D model afterwards</label>
+        <p class="hint hidden" id="gAutoHint"></p>
+        <button id="gStart" class="primary big" disabled>Start scan</button>
+        <p class="hint" id="gStartHint"></p>
+      </div>
+    </div>
+    <div id="gRun" class="hidden">
+      <div class="card">
+        <h3 id="gRunTitle">Scan</h3>
+        <ol id="gSteps" class="stepper"></ol>
+        <div class="bar"><div id="gBar"></div></div>
+        <div class="row between runmeta"><span id="gPhase"></span><span id="gEta" class="dim"></span></div>
+        <div id="gAction" class="action hidden"></div>
+        <div id="gWarn" class="warnlist hidden"></div>
+        <div class="btns">
+          <button id="gStop" class="danger hidden">Stop</button>
+          <button id="gDetails">Show log</button>
+        </div>
+        <pre id="gLog" class="log small hidden"></pre>
+      </div>
+    </div>
+  </aside>
+</section>
+
+<!-- ============================== SCANS -->
+<section id="view-scans" class="view">
+  <div class="scans-head" id="scansHead"><h2>My scans</h2><span class="spacer"></span><button id="impBtn" title="A scan exported from another PC (.zip)">Import scan…</button><input type="file" id="impFile" accept=".zip" hidden></div>
+  <div id="scanList" class="scan-grid"></div>
+  <div id="scanDetail" class="hidden">
+    <div class="detail-head">
+      <button id="backBtn">← Scans</button>
+      <div class="dtitle"><h2 id="dName"></h2><span id="dMeta" class="dim"></span></div>
+      <span class="spacer"></span>
+      <span class="dl" id="dlBtns">
+        <span class="ddwrap"><button id="filesBtn" title="Download the model">Files ▾</button>
+          <div class="ddmenu hidden" id="filesMenu">
+            <a class="ddopt" data-fmt="stl" download>STL</a>
+            <a class="ddopt" data-fmt="obj" download>OBJ</a>
+            <a class="ddopt" data-fmt="ply" download>PLY (color)</a>
+            <a class="ddopt" data-fmt="3mf" data-k="4" download title="Snapmaker Orca project for the U1, painted in the model's main colors">3MF (<span class="nCol">colors</span>)</a>
+            <a class="ddopt" data-fmt="3mf" data-k="1" download title="Snapmaker Orca project for the U1, one filament">3MF (1 color)</a>
+          </div></span>
+        <button id="orcaBtn" title="Open in Snapmaker Orca, painted in the model's main colors (one filament each)">Open in Orca (<span class="nCol">colors</span>)<span id="palSw" class="pal-sw"></span></button>
+        <button id="orca1Btn" title="Open in Snapmaker Orca with one filament">Open in Orca (1 color)</button>
+      </span>
+      <button id="openBtn" title="Open the model's folder">Show folder</button>
+      <button id="expBtn" title="Pack this scan into a .zip to build it on another PC (one with an NVIDIA graphics card)">Export</button>
+      <label class="inl">Detail <select id="procDetail"><option value="quick">Quick</option><option value="standard" selected>Standard</option><option value="fine">Fine</option></select></label>
+      <button id="procBtn" class="primary">Build the 3-D model</button>
+    </div>
+    <div class="detail-grid">
+      <div class="card viewer-card">
+        <div class="viewer-bar">
+          <select id="meshSel" title="model version"></select>
+          <label class="check"><input type="checkbox" id="shade"> shaded</label>
+          <span id="meshInfo" class="dim mono"></span>
+        </div>
+        <div id="viewer3d"><div class="video-msg" id="viewerMsg">choose a mesh</div></div>
+      </div>
+      <div class="card notes" id="notesCard">
+        <h3>About this scan</h3>
+        <div id="notes"></div>
+        <div class="sinfo">
+          <h4>Views</h4>
+          <table class="tbl mini" id="stTbl"></table>
+          <h4>Versions</h4>
+          <table class="tbl mini" id="reconTbl"></table>
+          <h4>Frames</h4>
+          <div class="row frrow"><select id="frSt"></select><input type="range" id="frK" min="0" max="0" value="0"><span id="frZ" class="mono dim"></span></div>
+          <img id="frImg" class="frame-img" alt="">
+          <h4>Images</h4>
+          <div id="imgGrid" class="img-grid mini"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================== TURNTABLE SETUP (2026-11-20: first start walks through printing the bundled turntable) -->
+<section id="view-setup" class="view">
+  <div class="setup-wrap">
+    <div class="setup-head">
+      <div><h2>Setup</h2><p class="dim">Connect the printer, then print and install the turntable. Once.</p></div>
+      <span class="spacer"></span>
+      <button id="kSkip">Skip setup</button>
+    </div>
+
+    <div class="setup-body">
+      <div class="setup-side">
+        <div class="card kcard" id="kPrnCard">
+          <h3><span class="num">1</span> Printer <span class="spacer"></span><button id="kFind" class="small kfind" title="Search the network again">&#8635;</button></h3>
+          <div id="kFound" class="kfound"></div>
+          <div id="kManual" class="prnrow hidden"><input id="kHost" placeholder="Address, e.g. 192.168.1.50" spellcheck="false" autocomplete="off"><button id="kConnect" class="primary">Connect</button></div>
+          <div id="kPrnInfo" class="keval"></div>
+          <div class="kfoot kmanfoot"><button id="kManBtn" class="small">Enter address manually</button></div>
+        </div>
+
+        <div class="card kcard" id="kFilCard">
+          <h3><span class="num">2</span> Print</h3>
+          <div id="kHeads" class="kheads"></div>
+          <div class="kroles">
+            <label><span class="krow">Pattern <span class="kwant" id="kWantDark"><span class="sw" style="background:#2b2b2b"></span> black PLA</span></span><select id="kDark"></select></label>
+            <label><span class="krow">Disc + base <span class="kwant" id="kWantLight"><span class="sw" style="background:#ece7da"></span> white PLA</span></span><select id="kLight"></select></label>
+          </div>
+          <div id="kEval" class="keval"></div>
+          <label class="check override hidden" id="kOtherWrap"><input type="checkbox" id="kOther"> <span class="warn-ic">&#9888;</span> Use other colors (not recommended)</label>
+        </div>
+
+        <div class="card kcard" id="kInstCard">
+          <h3><span class="num">3</span> Install</h3>
+          <ol class="kinst" id="kInstSteps"></ol>
+          <ul id="kInstChecks" class="checks kinstchk"></ul>
+          <label class="check override" id="kInstOverWrap"><input type="checkbox" id="kInstOver"> <span class="warn-ic">&#9888;</span> Override check</label>
+          <div class="kfoot"><button id="kDone" class="primary">Done</button></div>
+        </div>
+
+        <div class="card kcard" id="kBgCard">
+          <h3><span class="num">4</span> Background <span class="kopt kreco2">recommended</span></h3>
+          <p class="kbgtxt" id="kBgTxt"></p>
+          <div class="bar kbgbar hidden" id="kBgBar"><div></div></div>
+          <div class="kfoot"><button id="kBgSkip">Skip</button><button id="kBgBtn">Record</button></div>
+        </div>
+      </div>
+
+      <div class="card kcard hidden" id="kPrnPane">
+        <h3><span class="num">1</span> Printer <span class="dim kbed">Your Snapmaker U1, on the same network as this PC.</span></h3>
+        <div class="prnpane">
+          <div class="fwcols">
+            <div class="fwcol"><h4>Extended firmware <span class="kopt kreco2">best</span></h4>
+              <ul><li>Live camera video</li><li>Faster scans with SSH on: the printer records the sweeps itself</li><li>Exposure brackets for shiny objects</li></ul>
+              <p class="dim">Community firmware (paxx12), installed like a firmware update. Turn on SSH in its config page (http://&lt;printer&gt;/firmware-config) for the faster scans.</p></div>
+            <div class="fwcol"><h4>Stock firmware</h4>
+              <ul><li>Scans and builds the same models</li><li>Camera as snapshots, about 5 per second</li><li>Sweeps take longer, no exposure brackets</li></ul>
+              <p class="dim">Nothing to install on the printer.</p></div>
+          </div>
+          <p class="dim small">Printer not listed? Check that it is on and on the same network as this PC, or enter its address manually: it is on the printer's screen, in its network settings, or in your router's list of devices.</p>
+        </div>
+      </div>
+      <div class="card kcard" id="kPrintCard">
+        <h3><span class="num">2</span> Print <span class="dim kbed">Smooth PEI sheet on the bed, nothing on it.</span></h3>
+        <div id="kPlates" class="kplates"></div>
+        <p class="hint" id="kPrintHint"></p>
+      </div>
+      <div class="card kcard hidden" id="kVidCard">
+        <h3><span class="num">3</span> Install <span class="dim kbed">Sheet off, base onto the pins, disc on top.</span></h3>
+        <div class="kvidwrap"><video id="kVid" muted loop playsinline preload="auto"><source src="/static/media/turntable_install.mp4" type='video/mp4; codecs="avc1.640028"'><source src="/static/media/turntable_install.webm" type="video/webm"></video></div>
+      </div>
+      <div class="card kcard hidden" id="kBgVidCard">
+        <h3><span class="num">4</span> Background <span class="dim kbed" id="kBgVidSub">The empty disc, filmed at every angle and height. Once, about 20 min.</span></h3>
+        <div class="kvidwrap"><video id="kBgVid" muted loop playsinline preload="metadata"><source src="/static/media/background_capture.mp4" type='video/mp4; codecs="avc1.640028"'><source src="/static/media/background_capture.webm" type="video/webm"></video><img id="kBgLive" class="hidden" alt=""></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============================== JOBS -->
+<section id="view-jobs" class="view">
+  <div class="jobs-wrap">
+    <div class="card job-list"><h3>Jobs</h3><div id="jobList"></div></div>
+    <div class="card job-log">
+      <div class="viewer-bar"><h3 id="logTitle">Log</h3><span class="spacer"></span><button id="stopBtn" class="danger hidden">Stop</button></div>
+      <pre id="jobLog" class="log"></pre>
+    </div>
+  </div>
+</section>
+</main>
+<dialog id="lbDlg" class="lb"><img id="lbImg" alt=""><div class="lb-bar"><span id="lbCap" class="dim"></span><span class="spacer"></span><button id="lbClose">Close</button></div></dialog>
+<div id="toast" class="toast"></div>
+<dialog id="dlg" class="dlg">
+  <div class="dlg-body"><span id="dlgIcon" class="dlg-icon">?</span><div><h3 id="dlgTitle"></h3><p id="dlgText"></p></div></div>
+  <div class="dlg-btns"><button id="dlgCancel">Cancel</button><button id="dlgOk" class="primary">OK</button></div>
+</dialog>
+<script type="module" src="/static/app.js"></script>
+</body>
+</html>

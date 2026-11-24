@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# U1 Scan Studio (Linux): the desktop window + the local backend on 127.0.0.1:8765. Run ./setup.sh once first.
+APP="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
+PY="$APP/.venv/bin/python"
+if [ ! -x "$PY" ]; then
+  msg="U1 Scan Studio is not set up yet: run $APP/setup.sh"
+  echo "$msg"; command -v notify-send >/dev/null 2>&1 && notify-send "U1 Scan Studio" "$msg"; exit 1
+fi
+LOGS="${XDG_DATA_HOME:-$HOME/.local/share}/u1-scan-studio/logs"; mkdir -p "$LOGS"
+cd "$APP"
+if [ -t 1 ]; then exec "$PY" app/desktop.py "$@"; fi
+exec "$PY" app/desktop.py "$@" >>"$LOGS/desktop.log" 2>&1   # started from the menu: output to the log

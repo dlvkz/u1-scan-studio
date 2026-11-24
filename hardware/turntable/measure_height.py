@@ -1,0 +1,94 @@
+"""Object height from the camera, no user input (2026-11-18, user: "it shouldnt be a user input").
+The camera sits Cz ~14.5 mm above the nozzle plane, so the image row whose ray is horizontal (the HORIZON, per column,
+lens model included) separates things above the camera's height from things below it, at ANY depth. The camera is
+fixed to the frame and the bed moves: raise the bed step by step (Z down) with the toolhead parked; the first Z at
+which something new appears just above the horizon line, inside the object's columns, gives the height of the
+object's highest point: h = Z + Cz. The band above the horizon shows only static chamber parts otherwise (the disc
+and bed stay below it for Z >= 55), so it is compared with the frame at the lowest bed position (Z_MAX).
+Motion: bed Z only, between Z_MAX and Z_END (the range every scan sweep uses), toolhead at the front park spot.
+usage (offline test on a station sweep): python measure_height.py --frames <station dir>"""
+import os, sys, json
+import numpy as np, cv2
+HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE); sys.path.insert(0, os.path.join(HERE, "..", "..", "tools"))
+import cam
+PAR = cam.load(os.path.join(HERE, "..", "..", "data", "camera_u1_turntable.json"))
+CZ = float(PAR["pos"][2])
+BAND = (3, 15)      # rows above the horizon line that are compared (px)
+R_OBJ = 100.0       # object columns: a cylinder of this radius about the axis
+_HV = {}
+
+def horizon(W=1920):
+    """row of the horizontal ray for every column"""
+    if W not in _HV:
+        R = cam.rot(PAR["ypr"]); u = np.arange(0, W, 4.0); vs = np.arange(0, 1080, 0.5)
+        U, V = np.meshgrid(u, vs); n = cv2.undistortPoints(np.c_[U.ravel(), V.ravel()].reshape(-1, 1, 2), cam.K(PAR), np.asarray(PAR["dist"], float)).reshape(-1, 2)
+        dz = ((R.T @ np.c_[n, np.ones(len(n))].T).T)[:, 2].reshape(V.shape)
+        _HV[W] = np.interp(np.arange(W), u, [np.interp(0, -dz[:, j], vs) for j in range(dz.shape[1])])
+    return _HV[W]
+
+TB = json.load(open(os.path.join(HERE, "..", "..", "data", "toolhead_box_user.json")))
+
+def object_cols(cx, cy, th_xy=None, W=1920, H=1080):
+    """(u0, u1, ok): the columns an object inside R_OBJ of the axis can reach, and which of them are usable: not
+    behind the toolhead box (parked at th_xy). The white toolhead's shading changes as the bed rises (reflected LED
+    light + auto exposure), which looked like an object crossing on the empty disc (2026-11-18)."""
+    a = np.radians(np.arange(0, 360, 2.0)); uv, _ = cam.project(PAR, np.c_[cx + R_OBJ * np.cos(a), cy + R_OBJ * np.sin(a), np.full(len(a), CZ - 1)])
+    u = uv[uv[:, 0] > cam.OFF / 2, 0]; u0, u1 = int(max(0, u.min())), int(min(W - 1, u.max()))
+    ok = np.zeros(W, bool); ok[u0:u1 + 1] = True
+    if th_xy is not None:
+        X, Y = th_xy; bx, by, bz = TB["x"], TB["y"], TB["z_above_tip"]; m = np.zeros((H, W), np.uint8)
+        P = np.array([[X + x, Y + y, z] for x in np.linspace(*bx, 9) for y in np.linspace(*by, 9) for z in np.linspace(*bz, 9)
+                      if x in bx or y in by or z in bz], float)        # the box surface, sampled (clipped points drop out)
+        uv, _ = cam.project(PAR, P); uv = uv[uv[:, 0] > cam.OFF / 2]
+        if len(uv) >= 3: cv2.fillConvexPoly(m, cv2.convexHull(uv.astype(np.int32)), 1)
+        hv = horizon(W)
+        for c in range(u0, u1 + 1):
+            r0, r1 = int(hv[c]) - BAND[1] - 10, int(hv[c]) - BAND[0] + 10
+            if m[max(0, r0):max(0, r1), c].any(): ok[c] = False
+    return u0, u1, ok
+
+def band(img):
+    """the band above the horizon line, straightened: (rows, W) gray, lightly blurred"""
+    g = cv2.GaussianBlur(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY).astype(np.float32), (5, 5), 0); hv = horizon(g.shape[1])
+    rows = [np.array([g[int(round(hv[u])) - k, u] for u in range(g.shape[1])]) for k in range(BAND[0], BAND[1] + 1)]
+    return np.array(rows)
+
+def change(ref_band, b, cols):
+    """per-column change of the band vs the reference, exposure-normalised on the columns outside the object's"""
+    out = np.ones(b.shape[1], bool); out[cols[0]:cols[1] + 1] = False   # outside the object's columns
+    gain = np.median(ref_band[:, out] + 1) / np.median(b[:, out] + 1)
+    return np.abs(b * gain - ref_band).mean(0)
+
+def crossed(ref_band, b, cols, prev_band=None, thr=18.0, run=12):
+    """something new above the horizon inside the object's columns: >= run contiguous columns changed by > thr vs the
+    reference AND vs the previous step. Lighting drifts slowly as the bed rises (it reflects the LED onto the white
+    toolhead and the back panel: up to 27 grey levels by Z 55 on the empty disc, ~1-2 per step); an object enters
+    the band within one step (5-10 mm of bed = 25-50 px)."""
+    d = (change(ref_band, b, cols) > thr) & cols[2]
+    if prev_band is not None: d &= change(prev_band, b, cols) > thr
+    best = cur = 0
+    for v in d: cur = cur + 1 if v else 0; best = max(best, cur)
+    return best >= run, best
+
+def measure(shoot, zs, cx, cy, th_xy, log=print, step_check=True):
+    """shoot(Z) -> image at bed Z (bed moved, settled). zs: descending Z list starting at the lowest bed position.
+    step_check: also require the change vs the previous step (coarse 10-mm steps over a long Z range; the fine pass
+    over the last 10 mm compares with its own start only: 2-mm steps move the object just ~10 px).
+    Returns (h_low, h_high): the object's top lies in (h_low, h_high]; h_high = None if never crossed (top below
+    zs[-1] + CZ)."""
+    cols = object_cols(cx, cy, th_xy)
+    log(f"  usable columns {int(cols[2].sum())} of {cols[1] - cols[0] + 1} (toolhead at {th_xy[0]:.0f}, {th_xy[1]:.0f} masked)"); ref = band(shoot(zs[0])); prev = zs[0]; pb = ref
+    for z in zs[1:]:
+        b = band(shoot(z)); c, n = crossed(ref, b, cols, pb if step_check else None)
+        log(f"  Z {z:g}: {'CROSSED' if c else 'clear'} ({n} cols)")
+        if c: return z + CZ, prev + CZ
+        prev = z; pb = b
+    return None, zs[-1] + CZ
+
+if __name__ == "__main__":
+    d = sys.argv[sys.argv.index("--frames") + 1]; idx = sorted(json.load(open(os.path.join(d, "frames", "index.json"))), key=lambda e: -e["z"])
+    pose = json.load(open(os.path.join(d, "pose.json"))) if os.path.exists(os.path.join(d, "pose.json")) else dict(cx=135.6, cy=151.7)
+    files = {e["z"]: os.path.join(d, "frames", e["file"]) for e in idx}
+    th = tuple(map(float, sys.argv[sys.argv.index("--toolhead") + 1].split(","))) if "--toolhead" in sys.argv else (104.0, 31.0)
+    lo, hi = measure(lambda z: cv2.imread(files[z]), [e["z"] for e in idx], pose["cx"], pose["cy"], th, log=lambda s: None)
+    print(f"{d}: object top " + (f"between {lo:.1f} and {hi:.1f} mm" if lo else f"below {hi:.1f} mm"))

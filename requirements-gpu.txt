@@ -1,0 +1,6 @@
+# Building the 3D model (NVIDIA graphics card with CUDA). About 3 GB.
+# triton-windows makes builds ~6x faster (torch.compile); without it the build still works, slower.
+--extra-index-url https://download.pytorch.org/whl/cu126
+torch==2.14.0+cu126
+# Linux: torch brings its own triton
+triton-windows==3.8.0.post29; sys_platform == "win32"
