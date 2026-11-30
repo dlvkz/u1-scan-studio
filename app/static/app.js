@@ -519,9 +519,12 @@ $("#shade").onchange = () => {   // new material on the same mesh: the camera st
 // the turntable install video (rendered from the bed scan + kit models: tools/install_video/), Setup's right side
 // the right side shows the chosen step (click a reached step on the left), else the current one
 let KIT_PANE = null, KIT_AUTO = null;
-const PANES = { printer: ["#kPrnCard", "#kPrnPane", null], print: ["#kFilCard", "#kPrintCard", null], install: ["#kInstCard", "#kVidCard", "#kVid"], bg: ["#kBgCard", "#kBgVidCard", "#kBgVid"] };
+const PANES = { printer: ["#kPrnCard", "#kPrnPane", null], print: ["#kFilCard", "#kPrintCard", null], install: ["#kInstCard", "#kVidCard", "#kVid"], cam: ["#kCamCard", "#kCamPane", null], bg: ["#kBgCard", "#kBgVidCard", "#kBgVid"] };
+// step 4 camera (2026-11-30): calibrated on this printer, or skipped (the bundled model from another printer)
+const camDone = (S) => !!(CAM && CAM.using === "printer") || !!S.cam_skipped;
+const camRunning = () => !!(CAM && CAM.job && CAM.job.running);
 function kitPane(allPrinted, S) {
-  const auto = !prnOk() ? "printer" : !allPrinted ? "print" : !(S.done || S.skipped) ? "install" : "bg";
+  const auto = !prnOk() ? "printer" : !allPrinted ? "print" : !(S.done || S.skipped) ? "install" : !camDone(S) ? "cam" : "bg";
   if (auto !== KIT_AUTO) { KIT_AUTO = auto; KIT_PANE = null; }   // a step finished: follow it
   const order = Object.keys(PANES); stepScroll("setup", view === "setup" ? order.indexOf(auto) : -1, order.map((k) => $(PANES[k][0])));
   const pane = KIT_PANE || auto;
@@ -533,13 +536,63 @@ function kitPane(allPrinted, S) {
   const live = pane === "bg" && bgRecording() && view === "setup";
   $("#kBgVid").classList.toggle("hidden", live); $("#kBgLive").classList.toggle("hidden", !live);
   $("#kBgVidSub").textContent = live ? "Live camera: keep the disc empty and the door shut." : "The empty disc, filmed at every angle and height. Once, about 20 min.";
+  // the camera step (2026-11-30, user: "show live camera, with estimated overlay position first, then the correct
+  // position once done"): the live camera with the overlay drawn through the camera model in use
+  const camLive = pane === "cam" && view === "setup";
+  $("#kCamSub").textContent = camRunning() ? "Calibrating: keep the disc empty and the door shut." : "Turntable on, disc empty, door shut. About 7 min.";
+  LIVE_IMG = live ? "#kBgLive" : null;
   if (live && !bgLiveOn) { bgLiveOn = true; bgLiveLoop(); } else if (!live) bgLiveOn = false;
+  if (camLive && !camLiveOn) { camLiveOn = true; camLiveLoop(); } else if (!camLive) camLiveOn = false;
+  if (camLive) camFit();
+}
+// ---- camera step live view: snapshot -> /api/track (the server draws nothing: it returns the overlay geometry,
+// projected through the camera model it uses now) -> canvas. The tag says which model that is.
+let camLiveOn = false, CAMTRACK = null;
+async function camLiveLoop() {
+  const img = $("#kCamLive"), msg = $("#kCamMsg");
+  while (camLiveOn) {
+    const t0 = performance.now();
+    try {
+      const r = await fetch("/api/snapshot?t=" + Date.now()); if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
+      const blob = await r.blob(), url = URL.createObjectURL(blob);
+      await new Promise((ok) => { img.onload = img.onerror = ok; img.src = url; });
+      if (img._url) URL.revokeObjectURL(img._url); img._url = url; msg.classList.add("hidden");
+      const t = await (await fetch("/api/track", { method: "POST", body: blob })).json();
+      if (!t.busy) { CAMTRACK = t; camOverlay(); }
+    } catch (e) { msg.textContent = prnOk() ? "No camera picture: " + e.message : "Connect the printer (step 1) to see its camera."; msg.classList.remove("hidden"); }
+    await new Promise((ok) => setTimeout(ok, Math.max(0, 900 - (performance.now() - t0))));
+  }
+}
+function camFit() {   // the 16:9 picture as large as the pane allows, the overlay canvas on top of it
+  const w = $("#kCamLiveWrap"), st = $("#kCamStage"), W = w.clientWidth, H = w.clientHeight; if (!W || !H) return;
+  const sw = Math.min(W, H * 16 / 9); st.style.width = `${Math.floor(sw)}px`; st.style.height = `${Math.floor(sw * 9 / 16)}px`; camOverlay();
+}
+new ResizeObserver(() => { if (camLiveOn) camFit(); }).observe($("#kCamLiveWrap"));
+function camOverlay() {
+  const cv = $("#kCamOvl"), r = cv.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+  cv.width = Math.round(r.width * dpr); cv.height = Math.round(r.height * dpr);
+  const g = cv.getContext("2d"); g.clearRect(0, 0, cv.width, cv.height);
+  const tag = $("#kCamTag"), c = CAM || {}, run = camRunning(), mine = c.using === "printer";
+  const date = c.info && c.info.t ? new Date(c.info.t * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short" }) : "";
+  tag.className = "camtag " + (run ? "run" : mine ? "cal" : "est");
+  tag.textContent = run ? "Calibrating · overlay still from the current model" : mine ? `Calibrated on this printer${date ? " · " + date : ""}` : "Estimated · camera model from another printer";
+  const t = CAMTRACK; if (!t || !t.iw) return;
+  const sx = cv.width / t.iw, sy = cv.height / t.ih, P = (p) => [p[0] * sx, p[1] * sy];
+  const poly = (pts) => { let f = true; g.beginPath(); for (const p of pts || []) { if (!p) { f = true; continue; } const [x, y] = P(p); f ? g.moveTo(x, y) : g.lineTo(x, y); f = false; } g.stroke(); };
+  const dot = (p, rad, col) => { if (!p) return; const [x, y] = P(p); g.fillStyle = col; g.beginPath(); g.arc(x, y, rad * dpr, 0, 7); g.fill(); };
+  g.lineJoin = "round";
+  if (t.expect) {
+    g.lineWidth = 2.5 * dpr; g.strokeStyle = "rgba(220,90,255,.95)"; poly(t.expect.ring);
+    dot(t.expect.centre, 5, "rgba(220,90,255,.95)");
+    for (const p of t.expect.pockets || []) dot(p, 4.5, "#ffa94d");
+  }
+  if (t.toolhead) { g.lineWidth = 2 * dpr; g.strokeStyle = "rgba(255,210,80,.9)"; for (const e of t.toolhead) poly(e); dot(t.nozzle, 5, "#ffd250"); }
 }
 const bgRecording = () => !!(BG && BG.job && BG.job.running);
-let bgLiveOn = false;
+let bgLiveOn = false, LIVE_IMG = null;
 async function bgLiveLoop() {   // snapshots, one after the other (~1-2 per second), while the live view is shown
-  const img = $("#kBgLive");
   while (bgLiveOn) {
+    const img = $(LIVE_IMG || "#kBgLive");
     const t0 = performance.now();
     await new Promise((ok) => { img.onload = img.onerror = ok; img.src = "/api/snapshot?t=" + Date.now(); });
     await new Promise((ok) => setTimeout(ok, Math.max(0, 700 - (performance.now() - t0))));
@@ -1170,12 +1223,12 @@ $("#kConnect").onclick = () => prnConnect($("#kHost").value);
 
 // ------------------------------------------------------------------ Turntable setup (2026-11-20): bundled print files,
 // loaded filament per head, black + white recommended, any head for either colour, other colours optional (warned)
-let KIT = null, KSEL = null, KEVAL = null, kitBusy = false, BG = null;
+let KIT = null, KSEL = null, KEVAL = null, kitBusy = false, BG = null, CAM = null;
 const hm = (m) => m >= 60 ? `${Math.floor(m / 60)} h ${pad(m % 60)} min` : `${m} min`;
 async function kitTick() {
   if (kitBusy) return; kitBusy = true;
   try {
-    [KIT, BG, PRN] = await Promise.all([api("/api/kit"), api("/api/background").catch(() => null), api("/api/printer").catch(() => PRN)]);
+    [KIT, BG, PRN, CAM] = await Promise.all([api("/api/kit"), api("/api/background").catch(() => null), api("/api/printer").catch(() => PRN), api("/api/camera").catch(() => CAM)]);
     if (!KSEL && KIT.suggest) { KSEL = { ...KIT.suggest }; KEVAL = KIT.eval; }
     renderKit();
   } catch (e) { $("#kHeads").innerHTML = `<p class="dim">${esc(e.message)}</p>`; }
@@ -1249,8 +1302,60 @@ function renderKit() {
   // right side = the shown step's display: plates (1 Print), install video (2), background video (3) (2026-11-22 user)
   kitPane(allPrinted, S);
   renderInstCheck(allPrinted, S);
-  kvRefresh(); renderBg();
+  kvRefresh(); renderCam(); renderBg();
 }
+// step 4: this printer's camera model (2026-11-30, GitHub issue #1: on another U1 the bundled model put the disc 14.6 mm
+// off). tools/calibrate_camera.py via /api/camera: homes on the empty disc first (Z 0 = disc top), ~4 min.
+function renderCam() {
+  const c = CAM, T = $("#kCamTxt"), btn = $("#kCamBtn"), bar = $("#kCamBar"); if (!c) return;
+  if (camLiveOn) camOverlay();
+  const S = (KIT && KIT.setup) || {}, j = c.job, run = !!(j && j.running), pr = (j && j.progress) || {}, mine = c.using === "printer";
+  const skipped = !!S.cam_skipped && !mine, failed = !!(j && !run && j.rc);
+  const date = (t) => new Date(t * 1000).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+  bar.classList.toggle("hidden", !run); if (run) bar.firstElementChild.style.width = `${Math.round((pr.frac || 0) * 100)}%`;
+  btn.dataset.act = run ? "stop" : mine ? "again" : "run";
+  btn.textContent = { stop: j && j.stop_requested ? "Stopping…" : "Stop", again: "Calibrate again", run: `Calibrate · ~${c.est_min} min` }[btn.dataset.act];
+  btn.disabled = run && j.stop_requested; btn.className = btn.dataset.act === "run" && !skipped ? "primary" : "";
+  $("#kCamSkip").classList.toggle("hidden", run || mine || skipped);
+  const err = (c.err || "").replace(/^.*?calibration not good enough, nothing changed: /, "");
+  if (run) T.innerHTML = `${esc(pr.phase || "Starting")}${pr.eta != null ? ` · ${mins(pr.eta)} left` : ""} · keep the disc empty`;
+  else if (failed) T.innerHTML = `<span class="warn-ic">&#9888;</span> Not calibrated: ${esc(err.slice(0, 220))}`;
+  else if (mine) {
+    const W = (c.info && c.info.warnings) || [];   // installed even with warnings (2026-11-30 user); shown here
+    T.innerHTML = `<b>Yours</b>, calibrated ${c.info && c.info.t ? date(c.info.t) : ""}${c.info && c.info.disc_px ? ` · fits to ${c.info.disc_px.toFixed(1)} px` : ""}`
+      + (W.length ? `<br><span class="warn-ic">&#9888;</span> ${esc(W[0])}${W.length > 1 ? ` (+${W.length - 1} more)` : ""}` : "");
+  }
+  else if (skipped) T.innerHTML = `Skipped: using the camera model from another printer`;
+  else T.innerHTML = `Measure your printer's camera once, so the app finds the disc exactly`;
+  T.title = "The camera sits a little differently in every U1. A model fitted on your printer finds the disc within a fraction of a millimetre.";
+  $("#kCamCard").classList.toggle("done", mine || (skipped && !run));
+  const reached = !!(S.done || S.skipped || mine || run);
+  $("#kCamCard").classList.toggle("muted", !reached); btn.disabled = btn.disabled || !reached; $("#kCamSkip").disabled = !reached;
+}
+$("#kCamSkip").onclick = async () => { KIT.setup = await post("/api/setup", { cam_skipped: true }); renderKit(); };
+$("#kCamBtn").onclick = async () => {
+  const act = $("#kCamBtn").dataset.act, j = CAM && CAM.job;
+  if (act === "stop") {
+    if (!await ask({ title: "Stop the calibration?", text: "It stops after the current move. Nothing changes: the app keeps the camera model it has.", ok: "Stop", kind: "warn" })) return;
+    try { toast((await post(`/api/jobs/${j.id}/stop`)).msg, 6000); } catch (e) { toast(e.message, 6000); }
+    return kitTick();
+  }
+  let r = null; try { r = await api("/api/ready"); } catch {}
+  const homedTT = !!(r && r.homed && r.homed_tt);
+  if (!await ask({ title: act === "again" ? "Calibrate the camera again?" : "Calibrate the camera?",
+    text: `About ${CAM.est_min} min. The turntable must be on its pins with nothing on the disc and the nozzle cold${homedTT ? "" : ": the printer homes first, pressing on the disc centre"}. The toolhead then moves over the bed with the bed lowered, and at the end touches two pockets to check the result. Don't open the door while it runs.`,
+    ok: homedTT ? "Calibrate" : "Home and calibrate", kind: "warn" })) return;
+  $("#kCamBtn").disabled = true;
+  try {
+    if (!homedTT) {
+      await post("/api/home", { always: true }); const t0 = Date.now();
+      do { await new Promise((ok) => setTimeout(ok, 1500)); try { r = await api("/api/ready"); } catch {} } while (r && r.homing && Date.now() - t0 < 480000);
+      if (!r || !r.homed || !r.homed_tt) throw new Error("homing failed" + (r && r.home_err ? ": " + r.home_err : ""));
+    }
+    await post("/api/camera"); toast("calibrating the camera");
+  } catch (e) { toast("not started: " + e.message, 8000); }
+  kitTick();
+};
 // step 4: the empty-disc background recorded once on this printer (2026-11-22, user: "it should be an option to do the
 // reference pass just once for users for better results down the line. not a reference pass every time")
 function renderBg() {
@@ -1274,7 +1379,7 @@ function renderBg() {
   else T.innerHTML = `None matches this disc: each scan adds an empty-disc pass`;
   T.title = tip;
   $("#kBgCard").classList.toggle("done", !!(o && o.complete && mine) || (skipped && !!b.using && !run));
-  const reached = !!(S.done || S.skipped || (o && o.done) || run);   // 2026-11-22 user: greyed until you get to it
+  const reached = !!(((S.done || S.skipped) && camDone(S)) || (o && o.done) || run);   // 2026-11-22 user: greyed until you get to it (2026-11-30: after the camera step)
   $("#kBgCard").classList.toggle("muted", !reached); if (!reached) { btn.disabled = true; $("#kBgSkip").disabled = true; } else $("#kBgSkip").disabled = false;
   if (skipped && !run) btn.className = "";   // still there to record later, not the call to action
 }
@@ -1395,7 +1500,7 @@ $("#kInstSteps").onclick = async (e) => {
     else if (act === "check") { await post("/api/view", { home }); }
   } catch (err) { INST_ACT[1] = -1e9; toast("not moved: " + err.message, 7000); renderKit(); }
 };
-$("#kDone").onclick = async () => { KIT.setup = await post("/api/setup", { done: true }); renderKit(); renderBg(); };   // on to step 3 (Background)
+$("#kDone").onclick = async () => { KIT.setup = await post("/api/setup", { done: true }); renderKit(); renderBg(); };   // on to step 4 (Camera)
 // first start: open the setup until it is done or skipped
 // start tab: Setup until it is done or skipped, then Scan
 Promise.all([api("/api/setup"), api("/api/printer")]).then(([s, p]) => { PRN = p; if ((!p.configured || (!s.done && !s.skipped)) && !QS.get("view")) showView("setup"); }).catch(() => {});

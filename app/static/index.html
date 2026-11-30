@@ -214,8 +214,15 @@
           <div class="kfoot"><button id="kDone" class="primary">Done</button></div>
         </div>
 
+        <div class="card kcard" id="kCamCard">
+          <h3><span class="num">4</span> Camera <span class="kopt kreco2">recommended</span></h3>
+          <p class="kbgtxt" id="kCamTxt"></p>
+          <div class="bar kbgbar hidden" id="kCamBar"><div></div></div>
+          <div class="kfoot"><button id="kCamSkip">Skip</button><button id="kCamBtn">Calibrate</button></div>
+        </div>
+
         <div class="card kcard" id="kBgCard">
-          <h3><span class="num">4</span> Background <span class="kopt kreco2">recommended</span></h3>
+          <h3><span class="num">5</span> Background <span class="kopt kreco2">recommended</span></h3>
           <p class="kbgtxt" id="kBgTxt"></p>
           <div class="bar kbgbar hidden" id="kBgBar"><div></div></div>
           <div class="kfoot"><button id="kBgSkip">Skip</button><button id="kBgBtn">Record</button></div>
@@ -245,8 +252,21 @@
         <h3><span class="num">3</span> Install <span class="dim kbed">Sheet off, base onto the pins, disc on top.</span></h3>
         <div class="kvidwrap"><video id="kVid" muted loop playsinline preload="auto"><source src="/static/media/turntable_install.mp4" type='video/mp4; codecs="avc1.640028"'><source src="/static/media/turntable_install.webm" type="video/webm"></video></div>
       </div>
+      <div class="card kcard hidden" id="kCamPane">
+        <h3><span class="num">4</span> Camera <span class="dim kbed" id="kCamSub">Turntable on, disc empty, door shut. About 7 min.</span></h3>
+        <div class="kvidwrap camwrap" id="kCamLiveWrap">
+          <div class="camstage" id="kCamStage"><img id="kCamLive" alt=""><canvas id="kCamOvl"></canvas>
+            <span class="camtag" id="kCamTag"></span>
+            <div class="camlegend"><span><i class="lg-disc"></i>disc where the model expects it</span><span><i class="lg-pk"></i>pockets</span><span><i class="lg-th"></i>toolhead + nozzle</span></div>
+          </div>
+          <div class="video-msg hidden" id="kCamMsg"></div>
+        </div>
+        <div class="campane" id="kCamInfo">
+          <p>Every U1's camera sits a little differently in its holder, and a few tenths of a degree move the disc by millimetres. The overlay is drawn through the camera model: on the real disc rim and the nozzle means it fits. Calibrating: the printer homes on the disc centre, films the empty disc at several bed heights, then moves the toolhead over a grid with the bed lowered, and fits the model to both. At the end the cold nozzle touches two pockets to check that they are where the model puts them. Calibrate again if the camera was knocked or replaced.</p>
+        </div>
+      </div>
       <div class="card kcard hidden" id="kBgVidCard">
-        <h3><span class="num">4</span> Background <span class="dim kbed" id="kBgVidSub">The empty disc, filmed at every angle and height. Once, about 20 min.</span></h3>
+        <h3><span class="num">5</span> Background <span class="dim kbed" id="kBgVidSub">The empty disc, filmed at every angle and height. Once, about 20 min.</span></h3>
         <div class="kvidwrap"><video id="kBgVid" muted loop playsinline preload="metadata"><source src="/static/media/background_capture.mp4" type='video/mp4; codecs="avc1.640028"'><source src="/static/media/background_capture.webm" type="video/webm"></video><img id="kBgLive" class="hidden" alt=""></div>
       </div>
     </div>

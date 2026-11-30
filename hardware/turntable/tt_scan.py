@@ -27,11 +27,18 @@ from turn_test import CX, CY, DRIVE_B, R_P, Z_IN, ACCEL, F_ARC, nearest_pocket
 # 10.8 deg, the base moved 6.6 mm along the push both times; the pins barely catch over the sheet). The app says: PEI
 # sheet off. The axis following stays as a guard for a base slightly off its pins.
 AXIS = [CX, CY]; AXIS_OBS = []; AXIS_TOL, AXIS_MAX = 1.0, 12.0
+# 2026-11-30 (GitHub issue #1): a camera model that does not fit this printer's camera also puts the axis far off; it
+# shows in the marker fit (~1 px with a fitting model, 3.9 px in the report): then the message points at the calibration
+RMS_BAD = 2.0; AXIS_RMS = []
 def axis_update(s):
     if s.get("used", 0) < 25 or "cx" not in s: return
-    AXIS_OBS.append((s["cx"], s["cy"])); del AXIS_OBS[:-5]
+    AXIS_OBS.append((s["cx"], s["cy"])); del AXIS_OBS[:-5]; AXIS_RMS.append(float(s.get("rms_px", 0))); del AXIS_RMS[:-5]
     mx, my = np.median(np.array(AXIS_OBS), axis=0); off = float(np.hypot(mx - CX, my - CY))
-    if off > AXIS_MAX: raise SystemExit(f"the disc axis is {off:.1f} mm from its usual place ({mx:.1f}, {my:.1f}): centre the turntable on the bed")
+    if off > AXIS_MAX:
+        rms = float(np.median(AXIS_RMS))
+        if rms > RMS_BAD: raise SystemExit(f"the camera model does not match this printer's camera (the disc markers fit at {rms:.1f} px, "
+                                           f"about 1 px when it matches; the disc axis reads {off:.1f} mm off): run Setup > Camera to calibrate it")
+        raise SystemExit(f"the disc axis is {off:.1f} mm from its usual place ({mx:.1f}, {my:.1f}): centre the turntable on the bed")
     new = (float(mx), float(my)) if off > AXIS_TOL else (CX, CY)
     if np.hypot(new[0] - AXIS[0], new[1] - AXIS[1]) > 0.3:
         print(f"  disc axis {'from the camera' if off > AXIS_TOL else 'probed'}: ({new[0]:.2f}, {new[1]:.2f}), {off:.1f} mm from the probed one", flush=True)
@@ -50,7 +57,8 @@ def lattice_k(L): return int(round(((L - DRIVE_B) % 360) / 15.0)) % 24
 def on_parity(base):   # the lattice angle base, or the next one clockwise if it has the other parity
     return base if lattice_k(base) % 2 == LIB_PARITY else base - 15.0
 
-track.PAR = cam.load(os.path.join(HERE, "..", "..", "data", "camera_u1_turntable.json"))
+import u1paths
+track.PAR = cam.load(u1paths.cam_file_argv())   # 2026-11-30: this printer's calibration (or the scan's own copy)
 PARK = (135.0, 250.0); Z_TOP, Z_END, Z_STEP = 125.0, 55.0, 5.0; STEP = 15.0
 # capture detail presets (2026-11-18, user: "make a quick scan version"); benchmarks: TURNTABLE.md "Detail levels".
 # No --detail: the pre-2026-11-18 behaviour (= fine).
@@ -257,6 +265,10 @@ def ensure_scan_head():
 
 def main():
     root = os.path.abspath(sys.argv[1]); ref = "--reference" in sys.argv
+    # 2026-11-30: the camera this scan / library is captured with stays with it (u1paths.cam_file): processing and a
+    # later reference pass keep using it, even after the printer is calibrated again
+    os.makedirs(root, exist_ok=True)
+    if not os.path.exists(os.path.join(root, "camera.json")): cam.save(track.PAR, os.path.join(root, "camera.json"))
     detail = opt("--detail", "fine")
     if detail not in CAPTURE: raise SystemExit(f"--detail: one of {', '.join(CAPTURE)}")
     CAP = CAPTURE[detail]; n_st = opt("--stations", CAP["stations"]); per = opt("--per", CAP["per"])

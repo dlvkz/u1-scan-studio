@@ -14,7 +14,7 @@ import os, sys, json
 import numpy as np, cv2
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE); sys.path.insert(0, os.path.join(HERE, "..", "..", "tools"))
 from track import cam
-PAR = cam.load(os.path.join(HERE, "..", "..", "data", "camera_u1_turntable.json"))
+import u1paths; PAR = cam.load(u1paths.cam_file_argv())   # 2026-11-30: the scan's own camera / this printer's
 TB = json.load(open(os.path.join(HERE, "..", "..", "data", "toolhead_box_user.json")))
 BX, BY, BZ = TB["x"], TB["y"], TB["z_above_tip"]
 Z_IN = -2.2   # nozzle tip relative to the disc top during a stroke

@@ -26,9 +26,15 @@ SCANS = u1paths.SCANS
 import u1io, cam, track
 CAM_FILE = u1paths.CAM_FILE
 track.PAR = cam.load(CAM_FILE); PAR = track.PAR
+def reload_camera():
+    """after Setup's camera calibration: the overlay and the checks use the new model at once (jobs pick it up from
+    u1paths.cam_file() when they start)"""
+    global PAR, CAM_FILE
+    CAM_FILE = u1paths.cam_file(); PAR = cam.load(CAM_FILE); track.PAR = PAR
 TOOLBOX = json.load(open(os.path.join(ROOT, "data", "toolhead_box_user.json")))
 DRIVE_B = 241.32   # front-left drive bearing (tt_scan.py); front = +30
 DRIVES = {"frontleft": DRIVE_B, "back": DRIVE_B - 150, "front": DRIVE_B + 30}
+AXIS_PINS = (135.64, 151.68)   # the disc axis with the base on the bed's pins (turn_test.CX, CY)
 
 app = FastAPI(title="U1 Scan Studio")
 
@@ -370,6 +376,13 @@ def _track(img, Z, hull=None):
             if hull:
                 try: out["hull"] = hull_outline(hull, s, Z, W, H)
                 except HTTPException: pass
+        # the disc where the camera model EXPECTS it (base on the pins, top at Z 0), not where the markers put it: a model
+        # that does not fit this printer's camera draws it beside the real disc (Setup step 4 Camera, 2026-11-30: the
+        # estimated overlay before the calibration, the calibrated one after); pockets at the tracked angle
+        ax, ay = AXIS_PINS; a2 = np.radians(np.linspace(0, 360, 181))
+        out["expect"] = dict(ring=proj(np.c_[ax + 132 * np.cos(a2), ay + 132 * np.sin(a2), np.full(len(a2), -Z)]), centre=proj([[ax, ay, -Z]])[0])
+        if "theta" in out:
+            out["expect"]["pockets"] = [proj([[ax + track.R_POCKET * np.cos(np.radians(b)), ay + track.R_POCKET * np.sin(np.radians(b)), -Z]])[0] for _, b in track.pocket_bearings(out["theta"])]
         pos = STATUS.get("pos")
         if pos:   # toolhead: world z 0 = the nozzle tip plane
             X, Y = pos[0], pos[1]; bx, by, bz = TOOLBOX["x"], TOOLBOX["y"], TOOLBOX["z_above_tip"]
@@ -669,6 +682,7 @@ class Job:
             else: time.sleep(0.2)
         f.close(); s.rc = s.p.returncode; s.t1 = time.time()
         if s.kind == "process" and s.rc == 0 and s.root: after_process(s.root)
+        if s.kind == "camera" and s.rc == 0: reload_camera()
         if s.kind == "library" and s.rc == 0 and s.root and STATUS.get("head") is not None:
             try:   # record what the backgrounds show: the picked head and the disc colours (process_scan.pick_library)
                 lp = os.path.join(s.root, "library.json"); lj = json.load(open(lp)); su = kit.setup_state()
@@ -694,6 +708,16 @@ class Job:
             left = max(0.0, (n - done) * per - ((now - st[-1]) if cur and st else 0.0))
             ph = (f"Scanning: view {min(done + 1, n)} of {n}" if s.kind == "scan" else f"Empty disc: angle {min(done + 1, n)} of {n}")   # short: one line in the run panel
             return dict(phase=ph, frac=round(frac, 3), eta=None if s.rc is not None else round(left), el=round(el), stations=[done, n])
+        if s.kind == "camera":   # capture: 7 disc heights + 6 grid rows (~2.5 min), fit: 4 passes (~2 min), touch: 2 x 19 probes (~2.5 min)
+            L = s.lines; nd = sum(l.startswith("disc Z") for l in L); ng = sum(l.startswith("grid row") for l in L)
+            nb = sum(l.startswith("  B") for l in L); fit = any(l.startswith("## step: fit") for l in L)
+            touch = any(l.startswith("## step: touch") for l in L); nt = sum(l.startswith("  touch ") for l in L)
+            frac = (0.35 * min(1.0, nd / 7 * 0.3 + ng / 6 * 0.7) if not fit else 0.35 + 0.3 * min(1.0, (nb + 0.5) / 4.5) if not touch
+                    else 0.65 + 0.35 * min(1.0, nt / 38))
+            ph = ("Touch check: probing two pockets" if touch else "Fitting the camera model" if fit
+                  else f"Toolhead grid, row {ng + 1} of 6" if nd >= 7 or ng else "Empty disc, bed heights")
+            eta = None if s.rc is not None or frac < 0.05 else round(el / frac * (1 - frac))
+            return dict(phase=ph, frac=round(min(frac, 0.99 if s.rc is None else 1.0), 3), eta=eta, el=round(el))
         if s.kind == "process":
             steps = [l[len("## step: "):] for _, l in M if l.startswith("## step: ")]
             acc = 0.0; frac = 0.0
@@ -769,7 +793,7 @@ def process_cmd(root, det, o=None):
     for k, t in (("voxel", float), ("budget", float), ("iters", int), ("res", float)):   # Custom detail (2026-11-20)
         if o.get(k) not in (None, ""): cmd += ["--" + k, str(t(float(o[k])))]
     if o.get("skip_carve"): cmd += ["--skip-carve"]
-    return cmd, {"U1_CAMERA": CAM_FILE, "U1_TT_LIGHT": "1"}
+    return cmd, {"U1_CAMERA": u1paths.cam_file(), "U1_TT_LIGHT": "1"}
 
 # ------------------------------------------------------------------ guided flow (2026-11-18, user: "more streamlined,
 # more approachable"): scan -> reference pass only if no empty-table library covers the scan's heights (the user is
@@ -778,7 +802,7 @@ PIPE = {}
 def needs_reference(root):
     import process_scan
     plan = json.load(open(os.path.join(root, "plan.json"))) if os.path.exists(os.path.join(root, "plan.json")) else {}
-    return not os.path.isdir(os.path.join(root, "ref")) and process_scan.pick_library(plan) is None
+    return not os.path.isdir(os.path.join(root, "ref")) and process_scan.pick_library(plan, u1paths.cam_file(root)) is None
 
 def pipeline_tick():
     for name, P in list(PIPE.items()):
@@ -815,7 +839,7 @@ def pipeline_continue(name: str):
         if j.running() and j.printer: raise HTTPException(409, f"printer job {j.id} is running")
     if STATUS.get("print_state") == "printing": raise HTTPException(409, "the printer is printing")
     root = safe(name); cmd = [PY, "-u", os.path.join(TT, "tt_scan.py"), root, "--reference"]
-    P.update(stage="reference", job=start_job("reference", cmd, root, True, {"U1_CAMERA": CAM_FILE}, dict(detail=P["detail"]))["id"])
+    P.update(stage="reference", job=start_job("reference", cmd, root, True, {"U1_CAMERA": u1paths.cam_file()}, dict(detail=P["detail"]))["id"])
     return P
 
 @app.post("/api/pipeline/{name}/dismiss")
@@ -877,7 +901,37 @@ def background_record(b: dict = Body(default={})):
         os.rename(OWN_LIB, OWN_LIB + time.strftime("_prev_%Y%m%d_%H%M%S"))
     os.makedirs(OWN_LIB, exist_ok=True)
     cmd = [PY, "-u", os.path.join(TT, "tt_scan.py"), OWN_LIB, "--library", "--drive", "front", "--z-top", f"{u1io.Z_MAX:g}", "--z-end", "55", "--z-step", "10"]   # 12 angles x 21 heights (tt_scan.py LIB_PARITY)
-    return start_job("library", cmd, OWN_LIB, True, {"U1_CAMERA": CAM_FILE}, {})
+    return start_job("library", cmd, OWN_LIB, True, {"U1_CAMERA": u1paths.cam_file()}, {})
+
+# ------------------------------------------------------------------ camera calibration (2026-11-30, GitHub issue #1: on
+# another U1 the bundled camera model put the disc 14.6 mm off and the scan stopped; the camera sits in a holder with
+# some give, so every printer gets its own model). tools/calibrate_camera.py: the empty disc at 7 bed heights + the
+# toolhead over a 6 x 6 grid with the bed low (nothing touches the disc), ~4 min, then a joint fit (~1 min).
+CAM_EST_MIN = 7
+def cam_job():
+    return next((j for j in reversed(list(JOBS.values())) if j.kind == "camera"), None)
+
+@app.get("/api/camera")
+def camera_state():
+    info = None
+    if os.path.exists(u1paths.CAM_PRINTER):
+        try: info = json.load(open(u1paths.CAM_INFO))
+        except Exception: info = {}
+    j = cam_job()
+    # the touch check probes the PLA disc with the nozzle of the head on the carriage: it must be cold
+    return dict(using="printer" if os.path.exists(u1paths.CAM_PRINTER) else "bundled", info=info, est_min=CAM_EST_MIN,
+                job=j.brief() if j and (j.running() or j.rc) else None, err=(j.lines[-1] if j and j.rc not in (None, 0) and j.lines else None))
+
+@app.post("/api/camera")
+def camera_calibrate():
+    st = STATUS
+    if any(j.running() and j.printer for j in JOBS.values()): raise HTTPException(409, "a scan is running")
+    if st.get("print_state") in ("printing", "paused"): raise HTTPException(409, "the printer is printing")
+    if MOTION.get("running"): raise HTTPException(409, "the printer is moving")
+    # Z 0 must be the disc top: only a homing the app ran with the turntable on counts (HOMED_TT)
+    if st.get("homed") != "xyz" or not HOMED_TT[0]: raise HTTPException(409, "not homed on the disc: home first, with the turntable on and the disc empty")
+    os.makedirs(u1paths.CALIB, exist_ok=True)
+    return start_job("camera", [PY, "-u", os.path.join(TOOLS, "calibrate_camera.py")], u1paths.CALIB, True, {}, {})
 
 @app.get("/api/ready")
 def ready():
@@ -984,7 +1038,7 @@ def _motion(home, view, load=False, tt=True, ignore_disc=False):
 @app.post("/api/home")
 def home(b: dict = Body(default={})):
     """Start's homing (disc empty, confirmed in the app), then the disc into view for placing the object"""
-    return _motion(home=True, view=True, ignore_disc=bool(b.get("ignore_disc")))
+    return _motion(home="always" if b.get("always") else True, view=True, ignore_disc=bool(b.get("ignore_disc")))
 
 @app.post("/api/load")
 def load(b: dict = Body(default={})):
@@ -1076,7 +1130,7 @@ def setup_get(): return kit.setup_state()   # local file only: the app picks its
 
 @app.post("/api/setup")
 async def setup_save(req: Request):
-    b = await req.json(); keep = {k: b[k] for k in ("done", "skipped", "printed", "scan_head", "bg_skipped", "install_video_seen") if k in b}
+    b = await req.json(); keep = {k: b[k] for k in ("done", "skipped", "printed", "scan_head", "bg_skipped", "cam_skipped", "install_video_seen") if k in b}
     return kit.save_setup(keep)
 
 @app.get("/kit/{fname}")
@@ -1322,7 +1376,7 @@ async def job_start(req: Request):
         elif kind == "reference": cmd += ["--reference"]
         elif kind == "library": cmd += ["--library", "--drive", o.get("drive", "front")]
         os.makedirs(root, exist_ok=True)
-        env = {"U1_CAMERA": CAM_FILE}
+        env = {"U1_CAMERA": u1paths.cam_file()}
     elif kind == "process":
         if not os.path.isdir(root): raise HTTPException(404, "no such scan")
         if GPU["checked"] and not GPU["ok"]:

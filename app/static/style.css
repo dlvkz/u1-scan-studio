@@ -516,3 +516,17 @@ p.small { font-size: 12.5px; margin: 0; }
 .chip.upd a:hover { text-decoration: underline; }
 .chip.upd button { background: none; border: 0; padding: 0 4px; min-height: 0; height: auto; color: inherit; opacity: .6; cursor: pointer; font-size: 14px; line-height: 1; }
 .chip.upd button:hover { opacity: 1; }
+/* Setup step 4 Camera (2026-11-30): the live camera with the overlay drawn through the camera model in use
+   (estimated = the bundled model from another printer, then this printer's calibration), the explanation below */
+#kCamPane { display: flex; flex-direction: column; min-height: 0; } #kCamPane.hidden { display: none; }
+.camwrap { position: relative; }
+.camstage { position: relative; flex: none; }
+.camstage img { width: 100%; height: 100%; object-fit: fill; display: block; }
+.camstage canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.camtag { position: absolute; left: 10px; top: 10px; padding: 4px 10px; border-radius: 6px; font-size: 13px; font-weight: 600; background: rgba(0,0,0,.65); }
+.camtag.est { color: #ffc46b; } .camtag.cal { color: #6be39a; } .camtag.run { color: #9fd2ff; }
+.camlegend { position: absolute; left: 10px; bottom: 10px; display: flex; gap: 12px; padding: 4px 10px; border-radius: 6px; background: rgba(0,0,0,.6); font-size: 12px; color: #ddd; }
+.camlegend i { display: inline-block; width: 14px; height: 3px; margin-right: 6px; vertical-align: middle; border-radius: 2px; }
+.camlegend .lg-disc { background: #dc5aff; } .camlegend .lg-pk { background: #ffa94d; width: 7px; height: 7px; border-radius: 50%; } .camlegend .lg-th { background: #ffd250; }
+.campane { font-size: 13px; line-height: 1.5; color: var(--dim); margin: 10px 2px 0; flex: none; } .campane p { margin: 0; }
+#kCamCard h3 { margin-bottom: 4px; }

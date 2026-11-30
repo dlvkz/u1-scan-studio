@@ -68,7 +68,7 @@ was a median 0.035°, worst 0.16°.
    above and from the side. On the extended firmware each photo is also taken at two shorter exposures for shiny
    surfaces.
 3. **Knowing where the disc is.** Every photo shows markers, so the app knows the disc's exact angle and position
-   in each one (camera calibrated once for the U1). Nothing has to be perfectly placed. If the object shifts slightly
+   in each one (the camera model is calibrated on your printer in Setup). Nothing has to be perfectly placed. If the object shifts slightly
    on the disc between views, the build corrects it (shown per view in the scan's page).
 4. **Safety around the object.** Before scanning, the app measures the object's height with the camera (the bed
    rises until the top crosses the camera's horizon). Before every stroke it checks, from the photos so far, that
@@ -149,7 +149,7 @@ libraries, install them with the `apt` or `dnf` line it prints. Uninstall: `~/.l
 
 ## First start
 
-**Setup** walks you through four steps:
+**Setup** walks you through five steps:
 
 1. **Printer.** Type the printer's address, or press **Find**. The address is on the printer's screen under
    network settings, or in your router's device list. The app checks that it is a U1 and which firmware it runs.
@@ -157,8 +157,13 @@ libraries, install them with the `apt` or `dnf` line it prints. Uninstall: `~/.l
    (about 5 h) and the base (about 1.5 h). If you already have them, press *have it*.
 3. **Install.** The app lowers the bed. Take the PEI sheet off, put the base on the bed's two pins, and put the
    disc on top. The app then checks that the camera sees the disc.
-4. **Background** (recommended). The app films the empty disc once, about 20 min. Models come out cleaner, and no
-   scan needs its own empty pass afterwards.
+4. **Camera** (recommended). Every U1's camera sits a little differently in its holder, and a few tenths of a degree
+   move the disc by millimetres. The app measures yours once, about 7 min: it homes on the disc, films the empty disc
+   at several bed heights, moves the toolhead over a grid with the bed lowered, and fits the camera model to both. At
+   the end the cold nozzle touches two pockets to check the result. The live view shows the overlay before and after.
+   Calibrate again if the camera was knocked or replaced.
+5. **Background** (recommended). The app films the empty disc once, about 20 min. Models come out cleaner, and no
+   scan needs its own empty pass afterwards. Record it after the camera step.
 
 ## Scanning
 
@@ -203,6 +208,9 @@ Use **Export** in a scan's page. It packs the scan, with its backgrounds, into a
 
 - **"no printer set up" / "printer offline":** go to Setup > Printer. Check that the address shows the printer's
   web page (Fluidd) in a browser.
+- **"the camera model does not match this printer's camera" / "the disc axis is … mm from its usual place":** run
+  Setup > Camera. If the turntable is on its pins and the error stays, the base is not seated: take it off and put it
+  back on both pins.
 - **Camera not answering (stock firmware):** open the camera once on the printer's screen or in the Snapmaker app,
   then try again.
 - **Build button says it needs an NVIDIA graphics card:** export the scan and build it elsewhere. If the PC does

@@ -52,7 +52,18 @@ def library_heights(l, lj):
     for d, z in [(l, lj["z"])] + [(os.path.join(os.path.dirname(l), x), json.load(open(os.path.join(os.path.dirname(l), x, "library.json")))["z"]) for x in lj.get("parts", [])]:
         zt, ze, zs = z; zz += list(np.arange(min(zt, ze), max(zt, ze) + 1e-6, abs(zs)))
     return np.array(sorted(set(round(float(v), 2) for v in zz)))
-def pick_library(plan):
+LIB_CAM_PX = 5.0   # 2026-11-30: a library whose camera differs from the scan's by more (median px over the scan volume) shows another view
+def lib_camera_ok(lib, camera):
+    """the library's backgrounds were filmed through (nearly) the same camera view as the scan (u1paths.cam_file: the
+    library's own copy, else the bundled camera). On another printer the bundled library shows another view."""
+    try:
+        import cam, calib_camera
+        a, b = cam.load(camera or u1paths.cam_file()), cam.load(u1paths.cam_file(lib))
+        return calib_camera.compare(a, b)["median"] <= LIB_CAM_PX
+    except Exception as e:
+        print(f"library camera check failed ({e}): library used", flush=True); return True
+
+def pick_library(plan, camera=None):
     """empty-table library (tt_scan.py --library) whose heights cover the scan's: every scan height on the library's 5 mm
     grid and inside its range. front_full (Z 255 -> 55) covers every scan; None: the scan needs its own reference pass.
     (also used by the app to tell the user before / after a scan)"""
@@ -71,6 +82,7 @@ def pick_library(plan):
         pth = (plan or {}).get("thetas"); lt = np.array(lj.get("thetas") or [])
         if pth and len(lt) and max(float(np.min(np.abs((lt - t + 180) % 360 - 180))) for t in pth) > 8.0: continue
         if other and lj.get("disc_colours") != setup.get("disc_colours"): continue
+        if not lib_camera_ok(l, camera): continue   # filmed through another camera view (another printer, or the camera moved)
         if not other and lj.get("disc_recommended") is False: continue   # recorded with other colours, the disc is black/white now
         if not (plan or {}).get("z"): return l
         pt, pe, ps = plan["z"]; have = library_heights(l, lj)
@@ -114,7 +126,7 @@ def main():
     if detail not in DETAIL: raise SystemExit(f"--detail: one of {', '.join(DETAIL)}")
     cfg = dict(DETAIL[detail]); cfg.update({k: arg(a, "--" + k, cfg[k]) for k in cfg if "--" + k in a})
     passes = int(cfg["passes"]); mm_lim, deg_lim = arg(a, "--moved-mm", 1.5), arg(a, "--moved-deg", 1.0)
-    env = dict(os.environ); env.setdefault("U1_CAMERA", os.path.join(HERE, "..", "data", "camera_u1_turntable.json"))
+    env = dict(os.environ); env["U1_CAMERA"] = u1paths.cam_file(root)   # 2026-11-30: the camera the scan was captured with
     env.setdefault("U1_TT_LIGHT", "1"); env["U1_POSE_FROM"] = "200"; env["PYTHONUNBUFFERED"] = "1"
     # 2026-11-20 plush flaps (TURNTABLE.md "Plush flaps"): dark-on-dark pixels (both photos max channel < 60) are unknown,
     # not background, in the carve and the NeuS labels (owl wing tips in front of the black chassis); neutral shadow on
@@ -130,7 +142,7 @@ def main():
         if h_obj <= 0: raise SystemExit("object height unknown: pass --h-obj (mm) for the station build")
         bld = [PY, "-u", os.path.join(HERE, "..", "hardware", "turntable", "tt_build.py"), root, "--r-obj", str(arg(a, "--r-obj", 75.0)), "--h-obj", str(h_obj)]
         if not os.path.isdir(os.path.join(root, "ref")):
-            lib = pick_library(plan)
+            lib = pick_library(plan, u1paths.cam_file(root))
             if lib is None:
                 raise SystemExit(f"no reference pass, and no library covers the scan heights {plan.get('z')}: run a reference pass with the disc EMPTY")
             ok = [lib]

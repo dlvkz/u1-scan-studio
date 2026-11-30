@@ -11,7 +11,7 @@ import os, sys, json
 import numpy as np, cv2
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE); sys.path.insert(0, os.path.join(HERE, "..", "..", "tools"))
 import cam
-PAR = cam.load(os.path.join(HERE, "..", "..", "data", "camera_u1_turntable.json"))
+import u1paths; PAR = cam.load(u1paths.cam_file_argv())   # 2026-11-30: the scan's own camera / this printer's
 CZ = float(PAR["pos"][2])
 BAND = (3, 15)      # rows above the horizon line that are compared (px)
 R_OBJ = 100.0       # object columns: a cylinder of this radius about the axis

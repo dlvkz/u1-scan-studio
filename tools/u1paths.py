@@ -30,7 +30,31 @@ REFS_USER = os.path.join(DATA, "data", "turntable_refs") if DATA == ROOT else os
 REFS_BUNDLED = os.path.join(ROOT, "data", "turntable_refs")
 OWN_LIB = os.path.join(REFS_USER, "own")
 RESTORE_FILE = os.environ.get("U1_RESTORE_FILE") or os.path.join(DATA, "data" if DATA == ROOT else "", "camera_restore.json")
-CAM_FILE = os.path.join(ROOT, "data", "camera_u1_turntable.json")
+# the camera model (2026-11-30, GitHub issue #1: on another U1 the bundled model put the disc 14.6 mm off; the camera
+# sits in a holder with some give, so each printer gets its own, Setup step "Camera", tools/calibrate_camera.py):
+#   CAM_BUNDLED  fitted on the developer's printer (touch-probed disc), the fallback
+#   CAM_PRINTER  this printer's calibration (data folder), once Setup has made it
+#   <scan>/camera.json  the camera a scan was captured with (tt_scan.py copies it in): its processing keeps using it
+CAM_BUNDLED = os.path.join(ROOT, "data", "camera_u1_turntable.json")
+CAM_PRINTER = os.path.join(DATA, "data", "camera_printer.json") if DATA == ROOT else os.path.join(DATA, "camera_printer.json")
+CAM_INFO = CAM_PRINTER.replace(".json", "_info.json")   # when / how well it was fitted (app display)
+CALIB = os.path.join(DATA, "calibration")   # the captures behind it (kept: shareable with an issue report)
+
+def cam_file(root=None):
+    """the camera model to use: a scan's own copy, else U1_CAMERA (env), else this printer's, else the bundled one"""
+    if root and os.path.exists(os.path.join(root, "camera.json")): return os.path.join(root, "camera.json")
+    # a scan (or library) from before 2026-11-30 has no copy: it was captured, and its station poses tracked, with the
+    # bundled camera (one with a copy written at its start: tt_scan.py)
+    if root and any(os.path.exists(os.path.join(root, f)) for f in ("plan.json", "library.json")): return CAM_BUNDLED
+    if os.environ.get("U1_CAMERA") and os.path.exists(os.environ["U1_CAMERA"]): return os.environ["U1_CAMERA"]
+    return CAM_PRINTER if os.path.exists(CAM_PRINTER) else CAM_BUNDLED
+CAM_FILE = cam_file()   # at import; the app asks cam_file() again after a calibration
+
+def cam_file_argv():
+    """cam_file() for a tool started as `x.py <scan root> ...` (its root's own copy when it has one)"""
+    import sys
+    r = sys.argv[1] if len(sys.argv) > 1 else None
+    return cam_file(r if r and os.path.isdir(r) else None)
 
 def ensure():
     for d in (DATA, SCANS, LOGS, REFS_USER): os.makedirs(d, exist_ok=True)

@@ -13,7 +13,7 @@ import numpy as np, cv2
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE); sys.path.insert(0, os.path.join(HERE, "..", "..", "tools"))
 import track
 from track import cam
-PAR = cam.load(os.path.join(HERE, "..", "..", "data", "camera_u1_turntable.json"))
+import u1paths; PAR = cam.load(u1paths.cam_file_argv())   # 2026-11-30: the scan's own camera / this printer's
 R_DISC = 131.0
 
 def opt(n, d): a = sys.argv; return type(d)(a[a.index(n) + 1]) if n in a else d

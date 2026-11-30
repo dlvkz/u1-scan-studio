@@ -12,7 +12,7 @@ CX, CY = 135.64, 151.68          # probed disc axis
 DRIVE_B = 241.32                 # bearing of the drive pocket position (probed pocket 7)
 R_P = 125.0; Z_IN = -2.2         # 2 mm into the pocket (disc top ~ -0.2 at the rim)
 PHOTO_Z = 60.0; PARK = (135.0, 250.0); ACCEL = 300; F_ARC = 1200
-track.PAR = cam.load(os.path.join(HERE, "..", "..", "data", "camera_u1_turntable.json"))
+import u1paths; track.PAR = cam.load(u1paths.cam_file_argv())
 OUT = os.path.join(HERE, "track_test", "turns"); os.makedirs(OUT, exist_ok=True)
 
 def opt(n, d): a = sys.argv; return type(d)(a[a.index(n) + 1]) if n in a else d
