@@ -10,11 +10,24 @@ if sys.stdout is None or sys.stderr is None:   # started with pythonw (the launc
 
 ICON = os.path.join(HERE, "icon.ico" if os.name == "nt" else "icon.png")   # tools/make_icon.py
 
+def pick_port(port):
+    """port, or the next one free when another program listens there (else the window shows that program's page);
+    a running U1 Scan Studio keeps its port: the window opens on it, as before"""
+    import json, socket
+    for p in range(port, port + 50):
+        with socket.socket() as s:
+            s.settimeout(0.5)
+            if s.connect_ex(("127.0.0.1", p)) != 0: return p
+        try:
+            if "data_dir" in json.load(urllib.request.urlopen(f"http://127.0.0.1:{p}/api/printer", timeout=2)): return p
+        except Exception: pass
+    raise SystemExit(f"no free port in {port}-{port + 49}")
+
 def main():
     if sys.platform == "win32":   # own taskbar entry with the app icon, not grouped under python
         try: import ctypes; ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("U1ScanStudio.App")
         except Exception: pass
-    a = sys.argv; port = int(a[a.index("--port") + 1]) if "--port" in a else 8765
+    a = sys.argv; port = int(a[a.index("--port") + 1]) if "--port" in a else pick_port(8765)
     import uvicorn, server
     cfg = uvicorn.Config(server.app, host="127.0.0.1", port=port, log_level="warning")
     srv = uvicorn.Server(cfg); th = threading.Thread(target=srv.run, daemon=True); th.start()
