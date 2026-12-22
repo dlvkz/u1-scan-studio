@@ -147,6 +147,11 @@ It installs to `~/.local/opt/u1-scan-studio`, adds *U1 Scan Studio* to the appli
 `u1-scan-studio` command. From git, run `./setup.sh` in the folder instead. If setup names missing system
 libraries, install them with the `apt` or `dnf` line it prints. Uninstall: `~/.local/opt/u1-scan-studio/uninstall.sh`.
 
+**macOS (Apple Silicon, from git):** install [uv](https://docs.astral.sh/uv/) (`brew install uv`), then run `./setup_mac.sh` in the
+folder. It makes `dist/U1 Scan Studio.app`, which can be moved to Applications; the git folder has to stay where it is.
+Models are built on the Mac's own GPU (Metal), slower than on an NVIDIA card. Scans, settings and logs are in
+`~/.local/share/u1-scan-studio`. Tested with a synthetic scan only, not yet with a real one.
+
 ## First start
 
 **Setup** walks you through five steps:

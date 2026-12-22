@@ -1214,7 +1214,7 @@ def open_orca(name: str, req: Request, colours: int = 4):
     link = "snapmaker-orca://open?file=" + q(url, safe="")
     try:
         if os.name == "nt": os.startfile(link)
-        else: subprocess.Popen(["xdg-open", link], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        else: subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", link], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except OSError: raise HTTPException(409, "Snapmaker Orca is not installed (or does not handle snapmaker-orca:// links)")
     return dict(link=link)
 
@@ -1288,13 +1288,13 @@ def gpu_check():
     if os.environ.get("U1_TEST_NO_GPU"):   # tests: the no-GPU path on a PC that has one
         GPU.update(ok=False, why="no NVIDIA graphics card with CUDA found", checked=True); return
     try:
-        r = subprocess.run([recon_python(), "-c", "import torch\nok = torch.cuda.is_available()\nprint('GPU', torch.cuda.get_device_name(0) if ok else '-')\nimport skimage, trimesh, pymeshlab\nprint('LIBS ok')\nimport triton\nprint('TRITON ok')"],
+        r = subprocess.run([recon_python(), "-c", "import sys, runpy\nrunpy.run_path(sys.argv[1], run_name='__main__')\nimport skimage, trimesh, pymeshlab\nprint('LIBS ok')\nimport triton\nprint('TRITON ok')", os.path.join(TOOLS, "gpu.py")],
                            capture_output=True, text=True, timeout=180, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         out = r.stdout + r.stderr; name = next((l[4:].strip() for l in out.splitlines() if l.startswith("GPU ")), "")
         if "No module named 'torch'" in out:   # no PyTorch: no NVIDIA card, or installed without model building
-            nv = shutil.which("nvidia-smi") or os.path.exists(os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "nvidia-smi.exe"))
+            nv = sys.platform == "darwin" or shutil.which("nvidia-smi") or os.path.exists(os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "nvidia-smi.exe"))
             GPU.update(ok=False, why=("model building is not installed on this PC: Start menu > U1 Scan Studio > Repair or add model building" if os.name == "nt"
-                                      else "model building is not installed on this PC: run ./setup.sh --gpu yes in the app folder") if nv
+                                      else "model building is not installed on this PC: run " + ("./setup_mac.sh" if sys.platform == "darwin" else "./setup.sh --gpu yes") + " in the app folder") if nv
                        else "no NVIDIA graphics card found")
         elif name in ("", "-"): GPU.update(ok=False, why="no NVIDIA graphics card with CUDA found")
         elif "LIBS ok" not in out: GPU.update(ok=False, name=name, why="model-building components incomplete: " + (out.strip().splitlines() or ["?"])[-1][:160])

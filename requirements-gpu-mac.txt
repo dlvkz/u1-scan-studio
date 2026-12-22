@@ -1,0 +1,2 @@
+# Building the 3D model on Apple Silicon (Metal). PyPI's macOS build of the version in requirements-gpu.txt.
+torch==2.14.0

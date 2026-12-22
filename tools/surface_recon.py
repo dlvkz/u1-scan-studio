@@ -19,10 +19,10 @@ outputs (<root>/<out>/): mesh.ply (photo colours), mesh_net.ply (network colours
 views.png, log.txt"""
 import os, sys, json, time, math
 import numpy as np, cv2, torch, torch.nn as nn, torch.nn.functional as F
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import cam
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import cam, gpu
 from neus_recon import ray_box, neus_alpha, weights_from_alpha, skew_exp, par
 import recon_data
-torch.backends.cuda.matmul.allow_tf32 = True; dev = "cuda"
+torch.backends.cuda.matmul.allow_tf32 = True; dev = gpu.DEV
 import torch._dynamo; torch._dynamo.config.cache_size_limit = 64
 SC = 50.0  # mm per normalised unit
 # U1_POSE_FROM=200: free the per-station pose corrections from that iteration (default: after 2000 / iters//4). Early
@@ -88,7 +88,7 @@ class Recon:
         s.Mr = M[:, :, :3]; s.Mt = (M[:, :, 3] - s.ctr) / SC; s.C = torch.tensor(data["C"], dtype=torch.float32, device=dev)
         s.fpg = torch.tensor(data["pg"], device=dev).long(); s.fag = torch.tensor(data["ag"], device=dev).long(); s.D = data["D"].to(dev)
         # 2026-11-23: without triton (or U1_NO_COMPILE=1) eager PyTorch: same result, ~6x slower
-        import importlib.util; comp = importlib.util.find_spec("triton") is not None and not os.environ.get("U1_NO_COMPILE")
+        import importlib.util; comp = dev == "cuda" and importlib.util.find_spec("triton") is not None and not os.environ.get("U1_NO_COMPILE")
         s.fnet = torch.compile(s.net) if comp else s.net; s.fcol = torch.compile(s.col) if comp else s.col; s.eps = 1.0 / SC
     def cell(s, n):  # finest active cell size (normalised units)
         return float((s.hi - s.lo).max()) / s.net.enc.res[n - 1]
@@ -150,7 +150,7 @@ TRAIN_GPU_GB = float(os.environ.get("U1_TRAIN_GPU_GB", "3.0"))
 def pixels_home(n, bpp):
     if os.environ.get("U1_GPU_PIXELS"): return dev if n <= float(os.environ["U1_GPU_PIXELS"]) else "cpu"
     if n > GPU_PIXELS: return "cpu"
-    free, total = torch.cuda.mem_get_info()
+    free, total = gpu.mem_info()
     need = n * bpp / 2**30; fits = need <= free / 2**30 - TRAIN_GPU_GB
     print(f"pixel tables {need:.2f} GB; GPU free {free / 2**30:.2f} of {total / 2**30:.2f} GB, training needs ~{TRAIN_GPU_GB:g} GB "
           f"-> {'GPU' if fits else 'CPU RAM (this card is too small to hold them)'}", flush=True)
@@ -161,7 +161,7 @@ class Pixels:
         n = len(data["f"])
         bpp = 8 + 8 + sum(data[k].element_size() * (data[k][0].numel() if data[k].dim() > 1 else 1) for k in ("u", "v", "rgb", "bg", "lab", "flag"))   # f as long + the train/held-out index
         s.home = pixels_home(n, bpp)
-        put = (lambda x: x.to(dev)) if s.home == dev else (lambda x: x.contiguous().pin_memory())
+        put = (lambda x: x.to(dev)) if s.home == dev else (lambda x: gpu.pin(x.contiguous()))
         s.f, s.u, s.v = put(data["f"].long()), put(data["u"]), put(data["v"])
         s.rgb, s.bg, s.lab, s.flag = put(data["rgb"]), put(data["bg"]), put(data["lab"].clone()), put(data["flag"])
         with torch.no_grad():  # object label only where the carved hull is also hit (silhouettes spill onto the plate)
@@ -253,18 +253,18 @@ def _train(R, data, od, iters, nray, wcurv, log, PX):
                 l_pose = l_pose + 1e-2 * ((R.lg - R.lg0) ** 2).sum()
                 (1.0 * l_free + l_pose).backward()
                 opt.step(); break
-            except torch.OutOfMemoryError:
-                if SPLIT[0] >= 32: raise
+            except RuntimeError as e:
+                if not gpu.is_oom(e) or SPLIT[0] >= 32: raise
                 opt.zero_grad(set_to_none=True); SPLIT[0] *= 2
                 c = acc = g = lap = inside = o = d = ai = Rf = dw = res = l_ray = rgb = None   # free the failed part's tensors
-                torch.cuda.empty_cache()
+                gpu.empty_cache()
                 msg = f"GPU memory full at iteration {it}: each step now in {SPLIT[0]} parts ({nray // SPLIT[0]} rays each; same result, slower)"
                 print(msg, flush=True); log.write(msg + "\n"); log.flush()
         if it % LOG_EVERY == 0:
             psnr = -10 * torch.log10(((rgb - gt) ** 2).mean()).item()
             msg = (f"it {it} {time.time() - t0:.0f}s psnr {psnr:.2f} mask {l_mask.item():.3f} eik {l_eik.item():.4f} curv {l_curv.item():.2f} "
                    f"lev {nlev} eps {SC * R.eps:.2f}mm s {torch.exp(R.var * 10).item():.0f} pose {np.degrees(R.pw.norm(dim=-1).max().item()):.2f}deg {SC * R.pt.norm(dim=-1).max().item():.2f}mm"
-                   f" gpu {torch.cuda.max_memory_allocated() / 2**30:.2f}GB" + (f" split {SPLIT[0]}" if SPLIT[0] > 1 else ""))
+                   f" gpu {gpu.used() / 2**30:.2f}GB" + (f" split {SPLIT[0]}" if SPLIT[0] > 1 else ""))
             print(msg, flush=True); log.write(msg + "\n"); log.flush()
         if it % 5000 == 0 and it > 0: torch.save(ckpt(R), os.path.join(od, "model.pt"))
     torch.save(ckpt(R), os.path.join(od, "model.pt"))

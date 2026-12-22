@@ -8,10 +8,10 @@ usage: python neus_recon.py <root> [--iters 20000] [--rays 1536] [--res 0.3] [--
 out: <root>/neus/{data.pt, model.pt, mesh.ply, poses.json, log.txt, check_*.jpg}"""
 import os, sys, json, glob, time, math
 import numpy as np, cv2, torch, torch.nn as nn, torch.nn.functional as F
-sys.path.insert(0, os.path.dirname(__file__)); import cam
+sys.path.insert(0, os.path.dirname(__file__)); import cam, gpu
 from carve_multi import Station, par, HERE
 from scipy.ndimage import binary_dilation, distance_transform_edt, label
-torch.backends.cuda.matmul.allow_tf32 = True; dev = "cuda"
+torch.backends.cuda.matmul.allow_tf32 = True; dev = gpu.DEV
 SC = 50.0  # mm per normalised unit
 
 def arg(a, k, d): return type(d)(a[a.index(k) + 1]) if k in a else d

@@ -171,9 +171,9 @@ def main():
     X0 = np.stack(np.meshgrid(xs, ys, zs, indexing="ij"), -1).reshape(-1, 3); shape = (len(xs), len(ys), len(zs))
     keep = np.ones(len(X0), bool); os.makedirs(os.path.join(root, "carve"), exist_ok=True); report = {}
     try:
-        import torch; GPU = torch.cuda.is_available() and "--cpu" not in a
+        import torch, gpu; GPU = gpu.OK and "--cpu" not in a
     except ImportError: GPU = False
-    if GPU: X0g = torch.from_numpy(X0.astype(np.float32)).to("cuda")
+    if GPU: X0g = torch.from_numpy(X0.astype(np.float32)).to(gpu.DEV)
     from concurrent.futures import ThreadPoolExecutor; POOL = ThreadPoolExecutor(8)
     import hashlib; cache_ok = "--no-cache" not in a; chain = ""
     stride = int(arg(a, "--stride", 2))  # every 2nd 1-mm sweep frame: neighbours differ by ~1 px (half the carve time)
@@ -204,18 +204,18 @@ def main():
         if GPU:
             # 2026-11-18 speed-up: projection on the GPU (cv2.projectPoints: ~4 s per frame for 15M voxels, the whole
             # carve took 29 min for 12 stations), silhouettes computed in threads ahead of use; same rule and result
-            Xs = X0g[torch.from_numpy(sel).to("cuda")]
-            Rk = torch.tensor(s.R, dtype=torch.float32, device="cuda"); tk = torch.tensor(s.t, dtype=torch.float32, device="cuda")
+            Xs = X0g[torch.from_numpy(sel).to(gpu.DEV)]
+            Rk = torch.tensor(s.R, dtype=torch.float32, device=gpu.DEV); tk = torch.tensor(s.t, dtype=torch.float32, device=gpu.DEV)
             Xk = (Xs - tk) @ Rk; del Xs; below = (Xk[:, 2] < -1.0).cpu().numpy()
-            cf_ = torch.tensor(s.coef, dtype=torch.float32, device="cuda")
+            cf_ = torch.tensor(s.coef, dtype=torch.float32, device=gpu.DEV)
             Vb = torch.stack([Xk[:, 0], Xk[:, 1], Xk[:, 2] + Xk[:, 0] * cf_[0] + Xk[:, 1] * cf_[1] + cf_[2]], -1); del Xk
-            mv = torch.tensor(s.mv, dtype=torch.float32, device="cuda")
-            dark = torch.zeros(len(sel), dtype=torch.int16, device="cuda"); seen = torch.zeros_like(dark); dds = torch.zeros_like(dark)
+            mv = torch.tensor(s.mv, dtype=torch.float32, device=gpu.DEV)
+            dark = torch.zeros(len(sel), dtype=torch.int16, device=gpu.DEV); seen = torch.zeros_like(dark); dds = torch.zeros_like(dark)
             def _sil(fr_):
                 z, fimg, femp = fr_; img = cv2.imread(fimg); emp = cv2.imread(femp); M_, U_ = s.silhouette_u(img, emp, dthr, dil)
                 return z, img, M_ > 0, U_ == 1, U_ == 2, s.plate_mask(z) > 0
             for j, (z, img, Mv, Pv, Dv, pm) in enumerate(POOL.map(_sil, frs)):
-                Mg = torch.from_numpy(Mv).to("cuda"); Pg = torch.from_numpy(Pv).to("cuda"); Pm = torch.from_numpy(pm).to("cuda"); Dg = torch.from_numpy(Dv).to("cuda")
+                Mg = torch.from_numpy(Mv).to(gpu.DEV); Pg = torch.from_numpy(Pv).to(gpu.DEV); Pm = torch.from_numpy(pm).to(gpu.DEV); Dg = torch.from_numpy(Dv).to(gpu.DEV)
                 u, dep = cam.project_torch(par, Vb - float(z) * mv); ui = torch.round(u).long()
                 inimg = (dep > 0) & (ui[:, 0] >= 0) & (ui[:, 0] < cam.W) & (ui[:, 1] >= 0) & (ui[:, 1] < cam.H)
                 ui = ui.clamp_min(0); ui[:, 0].clamp_(max=cam.W - 1); ui[:, 1].clamp_(max=cam.H - 1)
