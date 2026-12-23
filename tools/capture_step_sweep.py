@@ -31,8 +31,9 @@ def exposure_for(cur, m):
 def bracket(fctx, cc, mults, base_b, fd, z, i, out):
     """dark frames at this height. The camera shows a gain change for ONE frame ~0.15 s later (then auto exposure
     takes over again), and a slow snapshot can miss it: short tries, the gain is set again if no dark frame came."""
+    cur = cc.get(CONTROLS)   # once, before the first change: right after one the auto gain is up to twice too high
     for m in mults:
-        new, old = exposure_for(cc.get(CONTROLS), m); got = None
+        new, old = exposure_for(cur, m); got = None
         for att in range(4):
             fctx.apply(new); t0 = time.time()
             while time.time() - t0 < 0.6:

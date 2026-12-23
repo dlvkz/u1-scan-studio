@@ -13,7 +13,8 @@ default: in a real sweep only 13/21 x0.35 passed (ratios 0.62-0.67) and the x0.1
 scheme: ~0.56 / ~0.29).
 Brackets (default, 2026-11-17): right after that frame the gain is set to m1 x auto for 0.12 s, restored,
 0.3 s later (the restore overshoots bright ~0.15 s) m2 x auto; the darkest frame (smallest JPEG) in each window is kept if it really is darker
-(ratio < 0.5 + 0.5 m). The 0.5 s move to the next height lets auto exposure recover before its frame.
+(ratio < 0.5 + 0.5 m). Measured 2026-12-23: x0.35 shows 0.07..0.24 s after the command (5 frames), x0.14 in ONE frame at
+0.06..0.14 s. The 0.5 s move to the next height lets auto exposure recover before its frame.
 Frames are fetched at the end over SSH (full 1080p, ~280 KB each, ~1.3 MB/s Wi-Fi).
 usage: python capture_local_step.py <out> <z_start> <z_end> [--step 1.5] [--park X Y] [--zmin-safe Z]
        [--settle 0.45] [--zspeed 30] [--brackets-gap 0.3] [--brackets 0.35,0.14] [--no-park-move] [--keep-rec]"""
@@ -44,18 +45,18 @@ def main():
     zl = list(dict.fromkeys([float(round(z0 + sg * i * st)) for i in range(m + 1)] + [float(round(z1))])); n = len(zl)
     t_all = time.time()
     rec = printer_rec.PrinterRec("lstep_" + os.path.basename(os.path.normpath(out)), max_s=900).start()
-    fctx = cc = None; shots = []   # (z, t_m400, [(m, t_flash, g0, gm)])
+    fctx = cc = None; shots = []   # (z, t_m400, [(m, t_sent, t_answered, g0, gm)])
     if mults:
         fctx = u1io.exposure_override({k: int(v) for k, v in u1io.CameraControl().get(CONTROLS).items()}); cc = fctx.__enter__()
     try:
         for i, z in enumerate(zl):
-            cur = cc.get(CONTROLS) if mults else None   # read during the bed's own time
             u1io.gcode(f"G0 Z{z:.3f} F{fz:.0f}\nM400"); te = u1io.now(); fl = []
             if mults:
                 while u1io.now() < te + settle + 0.05: time.sleep(0.003)   # the normal frame comes first
+                cur = cc.get(CONTROLS)   # only now: for ~0.4 s after a bracket the auto gain is up to twice too high
                 for q, mm in enumerate(mults):
                     if q and gap > 0: fctx.apply(old); time.sleep(gap)   # old scheme: restore, wait out the overshoot
-                    new, old = exposure_for(cur, mm); tf = u1io.now(); fctx.apply(new); fl.append((mm, tf, old["analogue_gain"], new["analogue_gain"]))
+                    new, old = exposure_for(cur, mm); tf = u1io.now(); fctx.apply(new); fl.append((mm, tf, u1io.now(), old["analogue_gain"], new["analogue_gain"]))
                     time.sleep(HOLD)
                 fctx.apply(old)
             else:
@@ -74,8 +75,8 @@ def main():
         j = int(c[0])
         if fl and t[j] > fl[0][1] - 0.01: print(f"  Z {z}: normal frame overlaps the flash ({t[j] - te:.2f} s)", flush=True)
         want[k] = j
-        for q, (mm, tf, g0, gm) in enumerate(fl):
-            t_end = min(tf + 0.24, fl[q + 1][1] + 0.03) if q + 1 < len(fl) else tf + 0.24   # chained: stop before the next gain shows
+        for q, (mm, tf, ta, g0, gm) in enumerate(fl):   # the camera got the change between sent and answered: far apart on poor Wi-Fi
+            t_end = min(ta + 0.24, fl[q + 1][1] + 0.03) if q + 1 < len(fl) else ta + 0.24   # chained: stop before the next gain shows
             w = np.flatnonzero((t > tf + 0.04) & (t < t_end))
             if len(w): brk_c.append((k, int(w[np.argmin(sz[w])]), mm, g0, gm))
     ids = sorted(set(list(want.values()) + [b[1] for b in brk_c]))
