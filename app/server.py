@@ -830,14 +830,14 @@ EST_STATION_S = {"quick": 75, "standard": 150, "fine": 190}   # capture seconds 
 # user: "the text after starting background record says about 30 minutes left. when the button before said 20": the
 # library used the scan default of 150 s per angle until the first angle was measured)
 LIB_EST_MIN = 20
-# processing time shares (cup/owl benchmarks 2026-11-18): build, carve, reconstruct, bake + re-carve, mesh, trim
-PROC_WEIGHTS = {"build": 0.06, "carve again": 0.0, "carve": 0.06, "reconstruct pass 1": 0.55, "bake": 0.04, "reconstruct pass 2": 0.3, "mesh": 0.2, "trim": 0.03}
+# processing time shares (cup/owl benchmarks 2026-11-18): build, carve, reconstruct, bake + re-carve, mesh, trim, repair
+PROC_WEIGHTS = {"build": 0.06, "carve again": 0.0, "carve": 0.06, "reconstruct pass 1": 0.55, "bake": 0.04, "reconstruct pass 2": 0.3, "mesh": 0.2, "trim": 0.03, "repair": 0.05}
 # 2026-11-20: processing is ONE pass by default (the movement corrections are learned in it; process_scan --passes 2
 # brings the bake + second pass back), so pass 2 / bake only count when they show up in the log (PROC_TOTAL)
 STEP_TEXT = {"cloud: preparing": "Cloud: preparing (the first time takes some minutes)", "cloud: uploading": "Cloud: uploading the photos, waiting for a graphics card",
              "cloud": "Cloud: fetching the finished model", "packing": "Packing the photos", "build": "Preparing the photos", "carve again": "Dark object found: rough shape again", "carve": "Rough shape", "reconstruct pass 1": "Building the surface",
              "bake": "Correcting for object movement", "reconstruct pass 2": "Refining the surface", "mesh": "Making the mesh and colors",
-             "trim": "Removing the disc"}
+             "trim": "Removing the disc", "repair": "Repairing hidden places"}
 def PROC_TOTAL(steps):   # the expected total so far: a pass 2 only shows up once the movement check asks for it
     return sum(PROC_WEIGHTS.values()) - (0 if any(x.startswith("reconstruct pass 2") or x.startswith("bake") for x in steps) else PROC_WEIGHTS["bake"] + PROC_WEIGHTS["reconstruct pass 2"])
 PY = sys.executable.replace("pythonw.exe", "python.exe")   # jobs run under python.exe (CREATE_NO_WINDOW: no console)

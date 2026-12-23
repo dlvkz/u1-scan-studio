@@ -15,4 +15,5 @@ with tempfile.TemporaryDirectory() as root:
     m.export(os.path.join(od, "mesh.ply")); surface_recon.render_views(os.path.join(od, "mesh.ply"), os.path.join(od, "views.png"))
     subprocess.run([sys.executable, "trim_base.py", root, "--zlow", "0", "--z", "-1", "--out", "neus_p1"], cwd=HERE, check=True)
     for f in ("views.png", "mesh_clean.ply", "views_clean.png"): assert os.path.getsize(os.path.join(od, f)) > 0, f
+subprocess.run([sys.executable, "repair_mesh.py"], cwd=HERE, check=True)   # its self-check
 print("cloud check ok")

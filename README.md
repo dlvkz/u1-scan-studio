@@ -233,8 +233,8 @@ into a solid, for example to cut a hole or add a holder.
 No photo shows an object from below, so between the legs or under the belly the build has to guess and can leave thin
 walls or hollows. The app repairs them in two ways, both above the model in the scan's page:
 
-- **Automatically: Repair.** It finds the places near the plate that no photo could see, removes thin walls and fills
-  hollows. What the camera saw stays as it is.
+- **Automatically: Repair**, also at the end of every build. It finds the places near the plate that no photo could see,
+  removes thin walls and fills hollows. What the camera saw stays as it is.
 - **By hand: Paint.** Drag on the 3D model to mark a place, drag beside it to turn the view. Only there, thin bits are
   removed, small gaps and hollows closed, and the surface smoothed.
 
