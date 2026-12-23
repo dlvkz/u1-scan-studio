@@ -401,10 +401,12 @@ def photo_texture(R, data, mesh, od, per_station=6):
             fp = data["names"][fi]; fp = fp if os.path.isabs(fp) else os.path.join(TOOLS, fp)  # prep stores paths relative to tools/
             img = cv2.imread(fp); cidx = np.nonzero(w)[0]
             px = img[ui[cidx, 1], ui[cidx, 0]][:, ::-1].astype(np.float64); ex = np.exp(lg[fi])
-            wc = w[cidx] * np.where(px.max(1) >= 250, 1e-3, min(1.0, ex.mean()))   # darker photos are noisier
+            wc = w[cidx] * np.clip((250 - px.max(1)) / 60, 1e-3, 1) * min(1.0, ex.mean())   # fades out towards blown out (the camera flattens contrast there, a hard limit leaves seams); darker photos are noisier
             acc[cidx] += wc[:, None] * px / ex; wsum[cidx] += wc
     has = wsum > 0; col = np.asarray(mesh.visual.vertex_colors)[:, :3].astype(float).copy()
-    col[has] = acc[has] / wsum[has, None]; col *= 255 / np.maximum(col.max(1, keepdims=True), 255)   # brighter than white: keep the hue
+    col[has] = acc[has] / wsum[has, None]
+    if has.any(): col[has] /= max(1.0, np.percentile(col[has].max(1), 99) / 255)   # the whole model darker, so that detail brighter than white is kept
+    col *= 255 / np.maximum(col.max(1, keepdims=True), 255)   # the few still brighter: keep the hue
     m2 = mesh.copy(); m2.visual.vertex_colors = np.c_[col.clip(0, 255).astype(np.uint8), np.full(len(col), 255, np.uint8)]
     m2.export(os.path.join(od, "mesh.ply")); return float(has.mean())
 
