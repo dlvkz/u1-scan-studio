@@ -160,11 +160,13 @@ run `./setup_mac.sh` in the folder. It makes `dist/U1 Scan Studio.app`, which ca
 has to stay where it is. Models are built on the Mac's own GPU (Metal). macOS asks once whether the app may use the local
 network: allow it, or it cannot reach the printer.
 
+<p align="center"><img src="docs/media/screenshot_mac_model.jpg" width="98%" alt="A finished model on a MacBook Pro: a toy snowman on a sledge, in color"></p>
 <p align="center">
   <img src="docs/media/screenshot_mac_scan.jpg" width="58%" alt="Scan page on a MacBook Pro while the model of a finished scan is being built">
   <img src="docs/media/screenshot_mac_jobs.jpg" width="40%" alt="Jobs page: the running build with its step, progress bar and time left">
 </p>
-<p align="center"><sub>On a MacBook Pro: the scan is done and the model is being built; the same build on the Jobs page.</sub></p>
+<p align="center"><sub>On a MacBook Pro (M4 Pro). Top: a 6 cm toy snowman, scanned and built at Standard in 11 min, not edited.
+Below: the same model while it was being built, on the Scan and the Jobs page.</sub></p>
 
 ### Building in the cloud (optional)
 
