@@ -27,8 +27,7 @@ Earlier versions: see the [Releases](https://github.com/dlvkz/u1-scan-studio/rel
   (PSNR); it now comes from small image tiles spread over all photos, so it is not comparable with earlier values.
 - Brightness and color are balanced per photo, not only per view: the camera's exposure and the room's light change within
   a sweep.
-- Dark objects: faint contrast counts more in the build. With *Dark object: Yes* the scan also takes one brighter photo per
-  height (extended firmware).
+- Dark objects: faint contrast counts more in the build.
 - A stroke that turned the disc too little is continued, at most twice in a row, instead of ending the scan. It still stops
   when the disc did not move, turned too far, or its base slid. One unreadable photo no longer ends the scan either.
 
@@ -36,6 +35,9 @@ Earlier versions: see the [Releases](https://github.com/dlvkz/u1-scan-studio/rel
 
 - Backgrounds were matched to a photo by the brightness of the whole picture, which was 15 to 38 % off in tests with an
   object filling 12 % of it.
+- Darker photos for shiny objects were missing in bright light, where the camera's gain is already near its lowest value: the
+  rest is now taken from the exposure time. Photos that could not be taken are reported.
+- Colors: blown-out pixels no longer shift the hue, and the darker photos are brought to the same brightness before mixing.
 - Object height: light that changes during the measurement (daylight, a lamp) was taken for an object, 262 mm tall in one
   case. The app now compares the last clear height again under the same light.
 - Desktop window: when another program uses port 8765, the app takes the next free port instead of showing that program's page.

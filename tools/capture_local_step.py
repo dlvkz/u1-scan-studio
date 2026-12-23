@@ -21,7 +21,7 @@ import os, sys, json, time
 import numpy as np, cv2
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 import u1io, printer_rec
-from capture_step_sweep import bracket_ok, exposure_for, CONTROLS
+from capture_step_sweep import exposure_for, CONTROLS
 
 def arg(a, k, d): return type(d)(a[a.index(k) + 1]) if k in a else d
 def bright(im): return float(np.mean(cv2.resize(cv2.cvtColor(im, cv2.COLOR_BGR2GRAY), None, fx=0.25, fy=0.25)))
@@ -77,7 +77,7 @@ def main():
         for q, (mm, tf, g0, gm) in enumerate(fl):
             t_end = min(tf + 0.24, fl[q + 1][1] + 0.03) if q + 1 < len(fl) else tf + 0.24   # chained: stop before the next gain shows
             w = np.flatnonzero((t > tf + 0.04) & (t < t_end))
-            if len(w): brk_c.append((k, int(w[np.argmin(sz[w]) if mm < 1 else np.argmax(sz[w])]), mm, g0, gm))
+            if len(w): brk_c.append((k, int(w[np.argmin(sz[w])]), mm, g0, gm))
     ids = sorted(set(list(want.values()) + [b[1] for b in brk_c]))
     t1 = time.time(); paths = dict(zip(ids, rec.fetch(ids, os.path.join(out, "_rec"), prefix="r"))); t_fetch = time.time() - t1
     idx = []; base = {}
@@ -89,7 +89,7 @@ def main():
     for k, j, mm, g0, gm in brk_c:
         if k not in base: continue
         z = shots[k][0]; r = bright(cv2.imread(paths[j])) / max(base[k], 1)
-        if not bracket_ok(r, mm): print(f"  Z {z}: bracket x{mm} not captured (brightness x{r:.2f})", flush=True); continue
+        if r >= 0.5 + 0.5 * mm: print(f"  Z {z}: bracket x{mm} not dark enough ({r:.2f})", flush=True); continue
         f = f"z{z:07.2f}_x{mm:g}.jpg"; os.replace(paths[j], os.path.join(fd, f))
         brk.append(dict(k=k, file=f, z=z, exp_mult=mm, ratio=round(r, 3), gain=gm, gain_auto=g0))
     import shutil; shutil.rmtree(os.path.join(out, "_rec"), ignore_errors=True)

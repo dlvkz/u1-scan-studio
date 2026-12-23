@@ -67,7 +67,6 @@ PARK = (135.0, 250.0); Z_TOP, Z_END, Z_STEP = 125.0, 55.0, 5.0; STEP = 15.0
 CAPTURE = {"quick":    dict(stations=12, per=2, z_step=40.0, brackets=""),   # 12 views: owl 6 views lumpy (2.9 mm), 12 clean (1.6)
            "standard": dict(stations=12, per=2, z_step=20.0, brackets="0.35,0.14"),
            "fine":     dict(stations=12, per=2, z_step=10.0, brackets="0.35,0.14")}
-DARK_BRACKET = 2.5   # --dark (the user says the object is black): one brighter photo per height on top
 SLACK = [1.1]   # commanded minus turned (nozzle/pocket play), learned from the strokes (scan 2026-11-17: ~1.12 deg)
 MAX_SHORT = 2   # strokes in a row that turned too little and are continued (turn_to)
 MAX_OFF = 5.0   # the nozzle enters at the pocket's tracked bearing; the drive-point offset only matters for reach
@@ -289,7 +288,6 @@ def main():
     br = opt("--brackets", CAP["brackets"]); br = "" if br in ("none", "0", "off") else br
     if br and u1io.camera_mode() != "extended":   # exposure brackets need the extended firmware's camera control
         print("stock camera: no exposure brackets", flush=True); br = ""
-    if br and "--dark" in sys.argv and "--brackets" not in sys.argv: br += f",{DARK_BRACKET:g}"
     global Z_TOP, Z_END, Z_STEP
     plan = os.path.join(root, "plan.json")
     P0 = json.load(open(plan)) if os.path.exists(plan) else {}
