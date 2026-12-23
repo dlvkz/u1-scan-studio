@@ -405,8 +405,10 @@ def photo_texture(R, data, mesh, od, per_station=6):
             acc[cidx] += wc[:, None] * px / ex; wsum[cidx] += wc
     has = wsum > 0; col = np.asarray(mesh.visual.vertex_colors)[:, :3].astype(float).copy()
     col[has] = acc[has] / wsum[has, None]
-    if has.any(): col[has] /= max(1.0, np.percentile(col[has].max(1), 99) / 255)   # the whole model darker, so that detail brighter than white is kept
-    col *= 255 / np.maximum(col.max(1, keepdims=True), 255)   # the few still brighter: keep the hue
+    top = np.percentile(col[has].max(1), 99) if has.any() else 0
+    if top > 255:   # brighter than white: compress the light tones only (above 160), same factor for r, g, b: keeps detail and hue
+        m = col.max(1, keepdims=True); x = np.maximum(m - 160, 0) / 95; col *= (np.minimum(m, 160) + 95 * x * (1 + x / ((top - 160) / 95) ** 2) / (1 + x)) / np.maximum(m, 1)
+    col *= 255 / np.maximum(col.max(1, keepdims=True), 255)
     m2 = mesh.copy(); m2.visual.vertex_colors = np.c_[col.clip(0, 255).astype(np.uint8), np.full(len(col), 255, np.uint8)]
     m2.export(os.path.join(od, "mesh.ply")); return float(has.mean())
 
