@@ -26,3 +26,5 @@ Earlier versions: see the [Releases](https://github.com/dlvkz/u1-scan-studio/rel
 - Object height: light that changes during the measurement (daylight, a lamp) was taken for an object, 262 mm tall in one
   case. The app now compares the last clear height again under the same light.
 - Desktop window: when another program uses port 8765, the app takes the next free port instead of showing that program's page.
+- Colours in the Orca project (3MF): in bright light, surfaces facing up were overexposed and got the wrong filament (orange
+  turned yellow). Such surfaces now take the colour around them.

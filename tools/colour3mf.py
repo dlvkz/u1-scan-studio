@@ -18,6 +18,8 @@ MIN_AREA = 4.0      # mm2: smaller single-colour regions join the colour around 
 PAINT = {2: "8", 3: "0C", 4: "1C", 5: "2C", 6: "3C", 7: "4C", 8: "5C"}   # TriangleSelector state codes (filament 2..8)
 L_W = 0.5           # lightness weight in the clustering (shading varies L most)
 RULE, HUE_D = "hybrid", 6.0   # merge rule (see groups); a/b distance under which two groups count as the same hue
+SEED = 40.0         # mm2: smaller well exposed regions do not pass their colour on in spread()
+EDGE = 10.0         # Lab a/b per mm: steeper colour changes slow spread() down
 K0, MERGE = 10, 4.0    # fine groups to start from; groups closer than MERGE (weighted Lab, i.e. the same colour) always merge
 # 2026-11-24 user: "why is it only 3 colors for one of the models? it could be 4": MERGE was 16 (a white figure kept 3:
 # white, grey, blue); now merging stops at k unless two groups are really the same colour (the 4th: the dark joints)
@@ -47,6 +49,36 @@ def kmeans(X, w, k, iters=40, tries=6, seed=0):
         if best is None or cost < best[0]: best = (cost, C)
     return best[1]
 
+CLIP = 238.0        # brightest channel above this: overexposed in most photos, the hue is off (orange turns yellow, then white)
+
+def trusted(mesh, fc):
+    """faces whose colour can be believed: not overexposed, and not at the edge of an overexposed area. All faces if that
+    leaves less than a fifth of the surface (a white object)"""
+    v = np.zeros(len(mesh.vertices), bool); bad = fc.max(1) > CLIP
+    for _ in range(2): v[mesh.faces[bad]] = True; bad = v[mesh.faces].any(1)
+    ok = ~bad
+    return ok if mesh.area_faces[ok].sum() > 0.2 * mesh.area_faces.sum() else np.ones(len(fc), bool)
+
+def spread(mesh, L, ok, lab):
+    """labels of the faces that are not ok: from the nearest ok face along the surface, colour edges count as extra distance"""
+    from scipy import sparse
+    from scipy.sparse.csgraph import connected_components, dijkstra
+    adj = mesh.face_adjacency; adj = adj[~(ok[adj[:, 0]] & ok[adj[:, 1]])]
+    c = mesh.triangles_center; d = np.linalg.norm(c[adj[:, 0]] - c[adj[:, 1]], axis=1) + 1e-6
+    ab = lab[:, 1:].copy(); full = mesh.face_adjacency
+    for _ in range(4):   # smoothed: single speckles are no edge
+        t = ab.copy(); w = np.ones(len(ab)); np.add.at(t, full[:, 0], ab[full[:, 1]]); np.add.at(t, full[:, 1], ab[full[:, 0]])
+        np.add.at(w, full[:, 0], 1); np.add.at(w, full[:, 1], 1); ab = t / w[:, None]
+    d *= 1 + (np.linalg.norm(ab[adj[:, 0]] - ab[adj[:, 1]], axis=1) / np.maximum(d, 0.1) / EDGE) ** 2   # squared: shading changes slowly, paint abruptly
+    same = mesh.face_adjacency; same = same[ok[same].all(1) & (L[same[:, 0]] == L[same[:, 1]])]   # small islands (an eye) do not spread
+    comp = connected_components(sparse.coo_matrix((np.ones(len(same)), (same[:, 0], same[:, 1])), shape=(len(L), len(L))), directed=False)[1]
+    big = np.bincount(comp, mesh.area_faces)[comp] >= SEED
+    src = np.unique(adj[(ok & big)[adj]])
+    if not len(src): return L
+    G = sparse.coo_matrix((d, (adj[:, 0], adj[:, 1])), shape=(len(L), len(L))).tocsr()
+    dist, _, near = dijkstra(G, directed=False, indices=src, min_only=True, return_predecessors=True)
+    t = ~ok & np.isfinite(dist); L = L.copy(); L[t] = L[near[t]]; return L
+
 def groups(mesh, k=4):
     """per-face colour group 0..k-1 (0 = largest area) and the groups' colours (sRGB 0..255) and area shares"""
     from scipy import sparse
@@ -55,13 +87,14 @@ def groups(mesh, k=4):
     fc = vc[mesh.faces].mean(1); area = mesh.area_faces; lab = srgb_to_lab(fc)
     X = lab * np.array([L_W, 1.0, 1.0])
     rng = np.random.default_rng(1); n = len(X)
-    s = rng.choice(n, min(n, 60000), replace=False, p=area / area.sum())   # area-weighted sample: plain mean afterwards
+    ok = trusted(mesh, fc); wa = np.where(ok, area, 0.0)   # groups from the well exposed faces only, the others follow their surroundings
+    s = rng.choice(n, min(int((wa > 0).sum()), 60000), replace=False, p=wa / wa.sum())   # area-weighted sample: plain mean afterwards
     # fine groups first, then merged (area-weighted centres) closest pair first while more than k remain or the closest
     # two are near each other: shading on one colour lands in groups that differ mostly in lightness, which merge
     C = kmeans(X[s], np.ones(len(s)), K0)
     L = np.empty(n, np.int32)
     for i in range(0, n, 500000): L[i:i + 500000] = np.argmin(((X[i:i + 500000, None] - C[None]) ** 2).sum(-1), 1)
-    W = np.bincount(L, area, K0); M = list(range(K0)); cen = {j: C[j] for j in range(K0)}; wt = {j: W[j] for j in range(K0)}
+    W = np.bincount(L, wa, K0); M = list(range(K0)); cen = {j: C[j] for j in range(K0)}; wt = {j: W[j] for j in range(K0)}
     def merge_one(cost):
         nonlocal M
         ids = list(cen); best = None
@@ -70,6 +103,11 @@ def groups(mesh, k=4):
                 c_ = cost(a_, b_)
                 if best is None or c_ < best[0]: best = (c_, a_, b_)
         _, a_, b_ = best
+        if wt[a_] < wt[b_]: a_, b_ = b_, a_
+        if not same_hue(a_, b_) and dist(a_, b_) >= MERGE:   # only because the filaments run out: a small white (claws, teeth) goes first, to the lightest colour
+            wh = [i for i in cen if np.hypot(*cen[i][1:]) < 15 and cen[i][0] > 65 * L_W and wt[i] < 0.03 * W.sum()]
+            if wh: b_ = min(wh, key=lambda i: wt[i]); a_ = max((i for i in cen if i != b_), key=lambda i: cen[i][0])
+            wt[a_] += wt.pop(b_); del cen[b_]; M = [a_ if m_ == b_ else m_ for m_ in M]; return
         cen[a_] = (cen[a_] * wt[a_] + cen[b_] * wt[b_]) / (wt[a_] + wt[b_]); wt[a_] += wt[b_]; del cen[b_], wt[b_]
         M = [a_ if m_ == b_ else m_ for m_ in M]
     dist = lambda a_, b_: float(np.linalg.norm(cen[a_] - cen[b_]))
@@ -79,17 +117,18 @@ def groups(mesh, k=4):
     # groups of another hue keep plain distance, so a small real colour (a robot's yellow, 1%) keeps its filament
     # HUE_D 6: the greys of a white figure sit within ~5 of each other in a/b; a plush dog's dark brown underside (a/b 11 from
     # its greys) merged into grey at 15 and printed black (2026-11-24)
-    # (or both clearly coloured, chroma > 8, with hue angles within 20 deg: a blue and its shaded blue)
+    # (or both clearly coloured, chroma > 15, with hue angles within 15 deg: a blue and its shaded blue)
     def same_hue(a_, b_):
         p, q = cen[a_][1:], cen[b_][1:]
         if float(np.linalg.norm(p - q)) < HUE_D: return True
-        if min(np.hypot(*p), np.hypot(*q)) <= 8: return False
+        if min(np.hypot(*p), np.hypot(*q)) <= 15: return False   # was 8: shaded white with a warm tint joined red
         h = abs(np.degrees(np.arctan2(p[1], p[0]) - np.arctan2(q[1], q[0]))) % 360
-        return min(h, 360 - h) < 20
+        return min(h, 360 - h) < 15   # was 20: yellow joined orange
     hyb = lambda a_, b_: ward(a_, b_) if same_hue(a_, b_) else dist(a_, b_)
     while len(cen) > k: merge_one({"ward": ward, "hybrid": hyb}.get(RULE, dist))
     while len(cen) > 1 and min(dist(a_, b_) for i_, a_ in enumerate(list(cen)) for b_ in list(cen)[i_ + 1:]) < MERGE: merge_one(dist)   # the same colour twice
     ids = sorted(cen); remap = np.array([ids.index(m_) for m_ in M]); L = remap[L].astype(np.int32); k = len(ids)
+    if not ok.all(): L = spread(mesh, L, ok, lab)
     adj = mesh.face_adjacency                                              # pairs of faces sharing an edge
     for _ in range(3):   # majority filter: a face takes the label most of its neighbours (and itself) have
         votes = np.zeros((n, k), np.float32); votes[np.arange(n), L] += 1.0
@@ -108,7 +147,8 @@ def groups(mesh, k=4):
     share = np.bincount(L, area, k); order = np.argsort(-share); rank = np.empty(k, int); rank[order] = np.arange(k)
     L = rank[L]; share = share[order] / area.sum()
     def col(j):   # the group's colour from its brighter half: the baked colours carry the scan's shading (crevices darker)
-        f = L == j
+        f = (L == j) & ok
+        if not f.any(): f = L == j
         if not f.any(): return np.array([128.0, 128.0, 128.0])
         lj = lab[f, 0]; top = lj >= np.median(lj); return np.average(fc[f][top], 0, area[f][top])
     cols = np.array([col(j) for j in range(k)])
