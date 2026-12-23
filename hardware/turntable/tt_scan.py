@@ -67,7 +67,9 @@ PARK = (135.0, 250.0); Z_TOP, Z_END, Z_STEP = 125.0, 55.0, 5.0; STEP = 15.0
 CAPTURE = {"quick":    dict(stations=12, per=2, z_step=40.0, brackets=""),   # 12 views: owl 6 views lumpy (2.9 mm), 12 clean (1.6)
            "standard": dict(stations=12, per=2, z_step=20.0, brackets="0.35,0.14"),
            "fine":     dict(stations=12, per=2, z_step=10.0, brackets="0.35,0.14")}
-SLACK = [1.1]   # commanded minus turned (nozzle/pocket play), learned from the strokes (scan 2026-11-17: ~1.12 deg)
+SLACK = [1.1]   # commanded minus turned (nozzle/pocket play), learned from the strokes (scan 2026-11-17: ~1.12 deg).
+# 2026-12-23 (GitHub issue #2): a disc that turns freely has no play and can even run on (theirs: commanded ~14.9, turned
+# 15.22, wanted 13.80): the slack may go negative, and a stroke is judged against the range it can honestly land in.
 MAX_SHORT = 2   # strokes in a row that turned too little and are continued (turn_to)
 MAX_OFF = 5.0   # the nozzle enters at the pocket's tracked bearing; the drive-point offset only matters for reach
 # front drive: the nearest pocket is always within 7.5 deg (15 deg pitch); entering anywhere in +-7.5 keeps the toolhead
@@ -200,8 +202,10 @@ def turn_to(target, zt, log):
             moved = float(np.hypot(s2["cx"] - s["cx"], s2["cy"] - s["cy"]))
             if moved > 1.5: raise SystemExit(f"stroke turned {d:.2f} deg (wanted {want:.2f}) and the turntable's base moved {moved:.1f} mm: fix the base to the bed, then resume")
             short += 1; print(f"  turned too little: pushing the rest (try {short} of {MAX_SHORT})", flush=True); s = s2; continue
-        if abs(d - want) > 1.0: raise SystemExit(f"stroke turned {d:.2f} deg (wanted {want:.2f}): stop")
-        short = 0; SLACK.append(float(np.clip(cmd - d, 0.3, 2.0)))
+        # between "all the commanded travel" and "travel minus the play", 1 deg either way: more is a missed pocket or a
+        # slipping disc (stop); within it the next stroke is planned from the measured angle anyway
+        if not want - 1.0 <= d <= max(want, cmd) + 1.0: raise SystemExit(f"stroke turned {d:.2f} deg (wanted {want:.2f}, pushed {cmd:.2f}): stop")
+        short = 0; SLACK.append(float(np.clip(cmd - d, -1.0, 2.0)))
         s = s2
     raise SystemExit("too many strokes")
 
@@ -362,6 +366,17 @@ def main():
         out = [os.path.join(root, f"s{k}") for k in range(n_st)]
     todo = [(k, tg, d) for k, (tg, d) in enumerate(zip(targets, out)) if not os.path.exists(os.path.join(d, "pose.json"))]
     if CHECK:   # evidence from stations already done (resume)
+        # 2026-12-23 (GitHub issue #2): the path check compares with the empty-disc recording filmed through this camera
+        # when there is one (clearance.set_library), so a camera's colour tint cannot make the whole photo "object"
+        import clearance
+        try:
+            # only the user's OWN recording (u1paths.REFS_USER): the bundled ones show the developer's printer and disc colours
+            import process_scan; ld = process_scan.pick_library(json.load(open(plan)), u1paths.cam_file(root))
+            own = ld and os.path.abspath(ld).startswith(os.path.abspath(u1paths.REFS_USER) + os.sep)
+            clearance.set_library(ld if own else None)
+        except Exception as e: clearance.set_library(None); print(f"  empty-disc recording not used ({type(e).__name__}: {e})", flush=True)
+        print("toolhead path check: " + (f"compared with the empty-disc recording ({os.path.basename(ld)})" if clearance.BG else
+                                         "colour test (no own empty-disc recording for this scan: Setup > Background)"), flush=True)
         for d in out:
             if os.path.exists(os.path.join(d, "pose.json")):
                 pd = json.load(open(os.path.join(d, "pose.json"))); EVID.append((_evs(d, pd), pd, PARK))

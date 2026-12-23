@@ -1,0 +1,5 @@
+# Building the 3D model on Linux with an AMD Radeon graphics card (ROCm). About 4 GB.
+# ROCm PyTorch shows the card as a "cuda" device, so the build code runs unchanged; it brings its own triton
+# (pytorch-triton-rocm) for torch.compile. 2026-12-23 (GitHub issue #5: a full build on an RX 7900 XTX, 9.8 min).
+--extra-index-url https://download.pytorch.org/whl/rocm7.2
+torch==2.14.0+rocm7.2
