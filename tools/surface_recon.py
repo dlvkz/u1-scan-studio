@@ -30,7 +30,6 @@ SC = 50.0  # mm per normalised unit
 POSE_FROM = {} if "U1_POSE_FROM" not in os.environ else type("D", (dict,), {"get": lambda self, k, d: int(os.environ["U1_POSE_FROM"])})()
 LOG_EVERY = 500
 ACC_ENT = float(os.environ.get("U1_ACC_ENT", "0"))  # ray-opacity entropy weight (2026-11-20 test; 0 = off)
-DARK = os.environ.get("U1_DARK_OBJ") == "1"  # black object (process_scan.py): its faint contrast counts more in the colour loss
 TOOLS = os.path.dirname(os.path.abspath(__file__))
 
 def arg(a, k, d): return type(d)(a[a.index(k) + 1]) if k in a else d
@@ -296,7 +295,6 @@ def _train(R, data, od, iters, nray, wcurv, log, PX):
                     rgb = composite(R, c, acc, gt, bg, flag)
                     # clipped channels (>= 250) only say "at least this bright": penalise a render that is too dark, not too bright
                     res = torch.where(gt >= 250 / 255, torch.clamp(rgb - gt, max=0.0), rgb - gt)
-                    if DARK: res = res * (0.25 / (gt.mean(1, keepdim=True) + 0.05)).clamp(1, 4)   # below ~13 grey levels the loss is quadratic: black surfaces gave almost no signal
                     l_rgb = F.smooth_l1_loss(res, torch.zeros_like(res), beta=0.05)
                     m = lab != 255
                     l_mask = F.binary_cross_entropy(acc[m].clamp(1e-3, 1 - 1e-3), lab[m].float()) if m.any() else torch.zeros((), device=dev)

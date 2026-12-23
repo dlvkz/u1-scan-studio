@@ -148,7 +148,6 @@ def main():
     dark = arg(a, "--dark", "auto")
     if dark not in ("auto", "on", "off"): raise SystemExit("--dark: auto, on or off")
     env.setdefault("U1_DARK_T", DARK_T if dark == "on" else "60"); env.setdefault("U1_SHADE_UNSURE", "1")
-    if dark == "on": env["U1_DARK_OBJ"] = "1"
     t0 = time.time(); times = {}; summary = dict(root=root, detail=detail, config=cfg, passes=[], times_s=times)
     def timed(name, cmd):
         t = time.time(); run(cmd, env); times[name] = round(time.time() - t, 1)
@@ -172,7 +171,7 @@ def main():
         print("## step: carve", flush=True); timed("carve", carve)
     why = is_dark(root) if dark == "auto" and env["U1_DARK_T"] == "60" else None
     if why:
-        env["U1_DARK_T"] = DARK_T; env["U1_DARK_OBJ"] = "1"; print(f"## dark object: {why}", flush=True)
+        env["U1_DARK_T"] = DARK_T; print(f"## dark object: {why}", flush=True)
         if "--skip-carve" not in a: print("## step: carve again for a dark object", flush=True); timed("carve_dark", carve)
     summary["dark"] = why or dark
     od = None; recon = lambda od_, steps, extra=(), iters=None: [PY, "-u", "surface_recon.py", root, "--fast", "--out", od_, "--steps", steps,

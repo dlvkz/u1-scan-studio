@@ -29,7 +29,6 @@ Earlier versions: see the [Releases](https://github.com/dlvkz/u1-scan-studio/rel
   (PSNR); it now comes from small image tiles spread over all photos, so it is not comparable with earlier values.
 - Brightness and color are balanced per photo, not only per view: the camera's exposure and the room's light change within
   a sweep.
-- Dark objects: faint contrast counts more in the build.
 - A stroke that turned the disc too little is continued, at most twice in a row, instead of ending the scan. It still stops
   when the disc did not move, turned too far, or its base slid. One unreadable photo no longer ends the scan either.
 
