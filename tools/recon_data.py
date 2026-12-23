@@ -18,7 +18,7 @@ usage (normally called by surface_recon.py): python recon_data.py <root> <out.pt
 import os, sys, json, glob
 import numpy as np, cv2, torch
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import cam
-from carve_multi import Station, par, HERE, pockets, tt_shade, DARK_T
+from carve_multi import Station, par, HERE, pockets, tt_shade, match_gain, DARK_T
 SHADE_UNSURE = os.environ.get("U1_SHADE_UNSURE", "0") == "1"
 from scipy.ndimage import binary_dilation, distance_transform_edt, binary_fill_holes
 
@@ -192,7 +192,8 @@ def prepare(root, out, budget=150e6, seed=0, frame_step=1):
         roi = np.zeros((cam.H, cam.W), np.uint8); roi[uo[:, 1], uo[:, 0]] = 1; roi = cv2.dilate(roi, np.ones((17, 17), np.uint8)) & s.plate_mask(fr["z"])
         if fr["head"] is not None: roi &= 1 - head_mask(*fr["head"])
         if getattr(s, "tt", False) and fr.get("emp"):  # turntable: this frame's own empty-table background
-            bg = cv2.imread(fr["emp"]); gg = np.median(img) / max(np.median(bg), 1); bg = np.clip(bg.astype(np.float32) * gg, 0, 255).astype(np.uint8)
+            bg = cv2.imread(fr["emp"]).astype(np.float32); blur = lambda x: cv2.GaussianBlur(x, (5, 5), 0)
+            bg = np.clip(bg * match_gain(blur(img.astype(np.float32)), blur(bg)), 0, 255).astype(np.uint8)   # not the whole-frame median: 15-38% off with an object on 12% of the picture
         else: bg = bgs.get(fr["z"], fr["mult"], img)
         if bg is not None:
             sil = s.silhouette(img, bg, 28.0, 1); lab = np.full(sil.shape, 255, np.uint8)

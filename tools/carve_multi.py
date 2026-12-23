@@ -51,16 +51,21 @@ class Station:
 
 DARK_T = float(os.environ.get("U1_DARK_T", "0"))  # dark-on-dark threshold (max channel, both photos); 0 = off
 
+def match_gain(b1, b0, diff_thr=28.0):
+    """brightness/colour gain per channel from pixels that match the reference (2026-11-17 plush: a big coloured object
+    moves the auto exposure + white balance; the whole-frame median ratio was off by up to 17%)"""
+    s1, s0 = b1[::4, ::4].reshape(-1, 3), b0[::4, ::4].reshape(-1, 3); lit = s0.min(1) > 25; ok = lit; g = np.ones(3, np.float32)
+    for _ in range(3):
+        if not ok.any(): break
+        g = np.array([np.median(s1[ok, c] / s0[ok, c]) for c in range(3)], np.float32)
+        ok = lit & (np.abs(s1 - s0 * g).max(1) < 0.6 * diff_thr + 0.04 * s0.max(1))
+    return g
+
 def tt_silhouette(img, emp, diff_thr, dil, ncc_thr=0.5, w=7, unsure=False, sure_d=10.0, band=0):
     """turntable: object where the marker pattern of the empty reference is gone (normalised cross-correlation, a
     shadow keeps it), and in untextured background where the colour differs (sim_occlusion.py, 2026-11-16)"""
     b1, b0 = cv2.GaussianBlur(img, (5, 5), 0).astype(np.float32), cv2.GaussianBlur(emp, (5, 5), 0).astype(np.float32)
-    # brightness/colour gain per channel from pixels that match the reference (2026-11-17 plush: a big coloured object
-    # moves the auto exposure + white balance; the whole-frame median ratio was off by up to 17%)
-    s1, s0 = b1[::4, ::4].reshape(-1, 3), b0[::4, ::4].reshape(-1, 3); ok = s0.min(1) > 25; g = np.ones(3, np.float32)
-    for _ in range(3):
-        g = np.array([np.median(s1[ok, c] / s0[ok, c]) for c in range(3)], np.float32)
-        ok = (s0.min(1) > 25) & (np.abs(s1 - s0 * g).max(1) < 0.6 * diff_thr + 0.04 * s0.max(1))
+    g = match_gain(b1, b0, diff_thr)
     d = np.abs(b1 - b0 * g).max(2)
     F_ = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY).astype(np.float32); R_ = cv2.cvtColor(emp, cv2.COLOR_BGR2GRAY).astype(np.float32)
     bx = lambda a: cv2.boxFilter(a, -1, (w, w)); mf, mr = bx(F_), bx(R_)
@@ -108,10 +113,7 @@ def tt_shade(img, emp, diff_thr=28.0, w=7):
     wall -- one view cannot tell them apart. 2026-11-20 owl + purple plush: the shadow patches touching the silhouette
     (wing, legs) were labelled object for NeuS and grew ragged flaps toward them."""
     b1, b0 = cv2.GaussianBlur(img, (5, 5), 0).astype(np.float32), cv2.GaussianBlur(emp, (5, 5), 0).astype(np.float32)
-    s1, s0 = b1[::4, ::4].reshape(-1, 3), b0[::4, ::4].reshape(-1, 3); ok = s0.min(1) > 25; g = np.ones(3, np.float32)
-    for _ in range(3):
-        g = np.array([np.median(s1[ok, c] / s0[ok, c]) for c in range(3)], np.float32)
-        ok = (s0.min(1) > 25) & (np.abs(s1 - s0 * g).max(1) < 0.6 * diff_thr + 0.04 * s0.max(1))
+    g = match_gain(b1, b0, diff_thr)
     R_ = cv2.cvtColor(emp, cv2.COLOR_BGR2GRAY).astype(np.float32); mr = cv2.boxFilter(R_, -1, (w, w))
     tex = cv2.boxFilter(R_ * R_, -1, (w, w)) - mr ** 2 > 60
     L1, L0 = b1.sum(2) + 1, (b0 * g).sum(2) + 1

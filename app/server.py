@@ -1457,6 +1457,7 @@ async def job_start(req: Request):
             for k in ("z_top", "z_end", "z_step"):
                 if o.get(k) not in (None, ""): cmd += ["--" + k.replace("_", "-"), str(float(o[k]))]
             if o.get("brackets"): cmd += ["--brackets", str(o["brackets"])]
+            if o.get("dark") == "on": cmd += ["--dark"]   # a brighter photo per height as well
             if o.get("local_rec") and CAMERA.get("local_rec"): cmd += ["--local-rec"]   # else HTTP snapshot sweeps (any firmware)
             if o.get("trust_r") not in (None, "", 0, "0"): cmd += ["--trust-r", str(float(o["trust_r"]))]   # USER-confirmed object radius only
         elif kind == "reference": cmd += ["--reference"]

@@ -21,8 +21,21 @@ Earlier versions: see the [Releases](https://github.com/dlvkz/u1-scan-studio/rel
 - Step, progress bar and time left of running jobs on the **Jobs** page and in **My scans** (on the scan's card and in its
   page), for cloud builds too.
 
+### Changed
+
+- The model is trained on every photo. Whole bed heights (14 to 33 % of the photos) were held out for the quality number
+  (PSNR); it now comes from small image tiles spread over all photos, so it is not comparable with earlier values.
+- Brightness and color are balanced per photo, not only per view: the camera's exposure and the room's light change within
+  a sweep.
+- Dark objects: faint contrast counts more in the build. With *Dark object: Yes* the scan also takes one brighter photo per
+  height (extended firmware).
+- A stroke that turned the disc too little is continued, at most twice in a row, instead of ending the scan. It still stops
+  when the disc did not move, turned too far, or its base slid. One unreadable photo no longer ends the scan either.
+
 ### Fixed
 
+- Backgrounds were matched to a photo by the brightness of the whole picture, which was 15 to 38 % off in tests with an
+  object filling 12 % of it.
 - Object height: light that changes during the measurement (daylight, a lamp) was taken for an object, 262 mm tall in one
   case. The app now compares the last clear height again under the same light.
 - Desktop window: when another program uses port 8765, the app takes the next free port instead of showing that program's page.

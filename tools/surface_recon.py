@@ -11,7 +11,7 @@ tilt and the station registration, plus a learned per-station pose correction (s
   - curvature loss (mean |Laplacian of the SDF|) against lumps on untextured areas
   - lighting-aware colour: the colour net also sees the normal and view direction in the CHASSIS frame (the chamber
     light is fixed to the chassis while the object turns), so shading is not baked into the shape
-  - held-out frames (every 10th) give an honest PSNR; mesh colours are projected from the photos (visibility-tested)
+  - held-out image tiles (3 %, spread over all photos) give the PSNR; every photo is trained on; mesh colours are projected from the photos (visibility-tested)
 options: --iters 30000 --rays 1024 (2048 overflows 12 GB with the pixel data -> 10x slower) --curv 5e-4 --res 0.25 --out neus2
          --steps prep,train,eval,extract,texture,render  --budget 150e6 (pixels kept; video frames are subsampled)
 Data (recon_data.py): station sweeps (snapshots, or video with exposure passes) and push videos (per-frame poses).
@@ -30,6 +30,7 @@ SC = 50.0  # mm per normalised unit
 POSE_FROM = {} if "U1_POSE_FROM" not in os.environ else type("D", (dict,), {"get": lambda self, k, d: int(os.environ["U1_POSE_FROM"])})()
 LOG_EVERY = 500
 ACC_ENT = float(os.environ.get("U1_ACC_ENT", "0"))  # ray-opacity entropy weight (2026-11-20 test; 0 = off)
+DARK = os.environ.get("U1_DARK_OBJ") == "1"  # black object (process_scan.py): its faint contrast counts more in the colour loss
 TOOLS = os.path.dirname(os.path.abspath(__file__))
 
 def arg(a, k, d): return type(d)(a[a.index(k) + 1]) if k in a else d
@@ -141,6 +142,7 @@ class Recon:
         s.net = SDFNet(s.lo, s.hi).to(dev); s.col = ColorNet(nag).to(dev); s.var = nn.Parameter(torch.tensor(0.3, device=dev))
         s.pw = nn.Parameter(torch.zeros(npg, 3, device=dev)); s.pt = nn.Parameter(torch.zeros(npg, 3, device=dev))  # pose corrections
         s.lg0 = torch.tensor(np.asarray(data["app_gain0"]), dtype=torch.float32, device=dev); s.lg = nn.Parameter(s.lg0.clone())  # log exposure gains
+        s.fg = nn.Parameter(torch.zeros(len(data["pg"]), 3, device=dev))   # per photo and channel, on top: auto exposure, white balance and room light change within a sweep
         s.pg0 = next(i for i, kd in enumerate(data["pose_kind"]) if kd[0] == "station")  # s0: fixed
         s.smooth = torch.tensor(np.asarray(data["smooth"]), device=dev).long().reshape(-1, 2)
         M = torch.tensor(data["M"], dtype=torch.float32, device=dev)
@@ -171,7 +173,7 @@ class Recon:
             sn = s.fnet((o[:, None] + d[:, None] * zn[..., None]).reshape(-1, 3))[0].reshape(B, -1)
             z, order = torch.sort(torch.cat([z, zn], -1), -1); sdf = torch.cat([sdf, sn], -1).gather(1, order)
         return z
-    def render(s, o, d, ai, Rf, dw, cos_anneal=1.0, n_c=64, n_i=64, train=True):
+    def render(s, o, d, ai, Rf, dw, f, cos_anneal=1.0, n_c=64, n_i=64, train=True):
         """colour (exposure gain applied), opacity, gradients, Laplacian, inside-box mask."""
         near, far = ray_box(o, d, s.lo, s.hi); far = torch.where(far > near + 1e-4, far, near + 1e-3)
         t = (torch.arange(n_c, device=dev) + (torch.rand(len(o), n_c, device=dev) if train else 0.5)) / n_c
@@ -185,17 +187,18 @@ class Recon:
         n = F.normalize(g, dim=-1).reshape(B, N, 3); nw = torch.einsum("bij,bni->bnj", Rf, n)  # object -> chassis: R^T n
         vw = dw[:, None].expand(B, N, 3)
         rgb = s.fcol(p, n.reshape(-1, 3), dd, nw.reshape(-1, 3), vw.reshape(-1, 3), feat, s.col.emb(ai)[:, None].expand(B, N, -1).reshape(B * N, -1)).reshape(B, N, 3)
-        return (w[..., None] * rgb).sum(1) * torch.exp(s.lg[ai])[:, None], w.sum(1), g.reshape(B, N, 3), lap.reshape(B, N), inside
+        return (w[..., None] * rgb).sum(1) * torch.exp(s.lg[ai][:, None] + s.fg[f]), w.sum(1), g.reshape(B, N, 3), lap.reshape(B, N), inside
 
 def hull_sdf_at(R, p):
     X = p * SC + R.ctr; g = R.hs; shape = torch.tensor(g.shape, device=dev, dtype=torch.float32)
     q = ((X - R.org) / R.vs - 0.5) / (shape - 1) * 2 - 1
     return F.grid_sample(g[None, None], q[None, None, None, :, [2, 1, 0]], align_corners=True, padding_mode="border").reshape(-1, 1) / SC
 
-def ckpt(R): return dict(net=R.net.state_dict(), col=R.col.state_dict(), var=R.var.detach(), pw=R.pw.detach(), pt=R.pt.detach(), lg=R.lg.detach())
+def ckpt(R): return dict(net=R.net.state_dict(), col=R.col.state_dict(), var=R.var.detach(), pw=R.pw.detach(), pt=R.pt.detach(), lg=R.lg.detach(), fg=R.fg.detach())
 def load(R, ck):
     R.net.load_state_dict(ck["net"]); R.col.load_state_dict(ck["col"]); R.var.data.copy_(ck["var"]); R.pw.data.copy_(ck["pw"]); R.pt.data.copy_(ck["pt"])
     if "lg" in ck: R.lg.data.copy_(ck["lg"])
+    if "fg" in ck: R.fg.data.copy_(ck["fg"])
 
 # ---------------------------------------------------------------- train
 def train(R, data, od, iters, nray, wcurv, log):
@@ -230,12 +233,14 @@ class Pixels:
                 for _ in range(150):
                     sd = hull_sdf_at(R, o + d * t[:, None])[:, 0]; hit |= (sd < 0.002) & (t < far); t = t + sd.clamp_min(0.004) * 0.9
                 lb = s.lab[sl].to(dev); lb[(lb == 1) & ~hit] = 255; s.lab[sl] = lb.to(s.home)
-        fz = torch.tensor(np.asarray(data["fz"]), dtype=torch.float32)
-        hold_f = (torch.floor(fz + 1e-3) % 10 == 5).to(s.home)  # held out: bed-Z bands 5..6, 15..16, ... (video neighbours are near-duplicates)
-        if hold_f.all() or not hold_f.any():   # step sweeps on a 10 mm grid ending in 5 (2026-11-17 plush): every 5th height
-            zs = np.unique(np.round(np.asarray(data["fz"]), 2)); rank = {z: i for i, z in enumerate(zs)}
-            hold_f = torch.tensor([rank[round(float(z), 2)] % 5 == 2 for z in np.asarray(data["fz"])]).to(s.home)
-        hold = hold_f[s.f]; s.tr = torch.nonzero(~hold)[:, 0]; s.ho = torch.nonzero(hold)[:, 0]
+        # held out: 1 in 32 tiles of 32 x 32 px, the same tile in all exposures of a view. Whole heights were held out before:
+        # 14-33 % of the photos never trained the surface, in a Quick scan of a small object the only view from above
+        view = (torch.as_tensor(np.asarray(data["pg"])).long() * 1009 + torch.as_tensor(np.asarray(data["fz"])).round().long() * 9176).to(s.home)
+        hold = torch.empty(n, dtype=torch.bool)
+        for i in range(0, n, 1 << 22):
+            sl = slice(i, i + (1 << 22)); h = view[s.f[sl]] + (s.u[sl].long() >> 5) * 73856093 + (s.v[sl].long() >> 5) * 19349663
+            hold[sl] = (((h ^ (h >> 13)) * 1274126177 >> 7) % 32 == 0).cpu()
+        hold = hold.to(s.home); s.tr = torch.nonzero(~hold)[:, 0]; s.ho = torch.nonzero(hold)[:, 0]
         print(f"pixels: {n} on {s.home}, train {len(s.tr)}, held out {len(s.ho)}", flush=True)
     def batch(s, j):
         j = j.to(s.home); g = lambda x: x[j].to(dev, non_blocking=True)
@@ -269,7 +274,7 @@ def _train(R, data, od, iters, nray, wcurv, log, PX):
     # 2) NeuS, coarse to fine
     base = (1e-2, 2e-3, 2e-3, 2e-3, 3e-4, 1e-3)
     opt = torch.optim.Adam([{"params": R.net.enc.parameters()}, {"params": R.net.mlp.parameters()}, {"params": R.col.parameters()},
-                            {"params": [R.var]}, {"params": [R.pw, R.pt]}, {"params": [R.lg]}], lr=1e-3, eps=1e-15)
+                            {"params": [R.var]}, {"params": [R.pw, R.pt]}, {"params": [R.lg, R.fg]}], lr=1e-3, eps=1e-15)
     L0, Lstep = (R.net.enc.L if warm else 6), max(1, int(0.4 * iters / 10)); t0 = time.time()
     for it in range(iters + 1):
         nlev = min(R.net.enc.L, L0 + it // Lstep); R.net.enc.set_active(nlev); R.eps = max(R.cell(nlev), 0.2 / SC)
@@ -287,10 +292,11 @@ def _train(R, data, od, iters, nray, wcurv, log, PX):
                 for ch in PX.sample(nray).chunk(k):
                     f, u, v, gt, bg, lab, flag = PX.batch(ch)
                     o, d, ai, Rf, dw = R.rays(f, u, v)
-                    c, acc, g, lap, inside = R.render(o, d, ai, Rf, dw, cos_anneal=1.0 if warm else min(1.0, it / min(5000, iters / 2)))
+                    c, acc, g, lap, inside = R.render(o, d, ai, Rf, dw, f, cos_anneal=1.0 if warm else min(1.0, it / min(5000, iters / 2)))
                     rgb = composite(R, c, acc, gt, bg, flag)
                     # clipped channels (>= 250) only say "at least this bright": penalise a render that is too dark, not too bright
                     res = torch.where(gt >= 250 / 255, torch.clamp(rgb - gt, max=0.0), rgb - gt)
+                    if DARK: res = res * (0.25 / (gt.mean(1, keepdim=True) + 0.05)).clamp(1, 4)   # below ~13 grey levels the loss is quadratic: black surfaces gave almost no signal
                     l_rgb = F.smooth_l1_loss(res, torch.zeros_like(res), beta=0.05)
                     m = lab != 255
                     l_mask = F.binary_cross_entropy(acc[m].clamp(1e-3, 1 - 1e-3), lab[m].float()) if m.any() else torch.zeros((), device=dev)
@@ -309,7 +315,7 @@ def _train(R, data, od, iters, nray, wcurv, log, PX):
                 l_pose = 1e-3 * ((R.pw[:, 2] ** 2).sum() + (R.pt[:, :2] ** 2).sum()) + 0.1 * (R.pw[:, :2] ** 2).sum() + 10.0 * (R.pt[:, 2] ** 2).sum()
                 if len(R.smooth):  # push frames: the pose changes smoothly from frame to frame
                     a_, b_ = R.smooth[:, 0], R.smooth[:, 1]; l_pose = l_pose + 100.0 * (((R.pw[a_] - R.pw[b_]) ** 2).sum() + ((R.pt[a_] - R.pt[b_]) ** 2).sum())
-                l_pose = l_pose + 1e-2 * ((R.lg - R.lg0) ** 2).sum()
+                l_pose = l_pose + 1e-2 * ((R.lg - R.lg0) ** 2).sum() + 1e-2 * (R.fg ** 2).sum()
                 (1.0 * l_free + l_pose).backward()
                 opt.step(); break
             except RuntimeError as e:
@@ -330,14 +336,14 @@ def _train(R, data, od, iters, nray, wcurv, log, PX):
 
 @torch.no_grad()
 def evaluate(R, data, nray=1024, n=32768):
-    """PSNR on the held-out frames (bed-Z bands), object pixels only (not blown out), so the plate does not inflate it."""
+    """PSNR on the held-out tiles, object pixels only (not blown out), so the plate does not inflate it."""
     PX = pixels(R, data); R.net.enc.set_active(R.net.enc.L); R.eps = 0.2 / SC
     ok = (PX.lab[PX.ho] == 1) & ((PX.flag[PX.ho] & 1) == 0); hob = PX.ho[ok]
     if len(hob) == 0: return float("nan")
     g = torch.Generator(device=hob.device).manual_seed(0); sel = hob[torch.randperm(len(hob), device=hob.device, generator=g)[:n]]; err = []
     for i in range(0, len(sel), nray):
         f, u, v, gt, bg, lab, flag = PX.batch(sel[i:i + nray]); o, d, ai, Rf, dw = R.rays(f, u, v)
-        c, acc, *_ = R.render(o, d, ai, Rf, dw, train=False); err.append(((composite(R, c, acc, gt, bg, flag) - gt) ** 2).mean(1))
+        c, acc, *_ = R.render(o, d, ai, Rf, dw, f, train=False); err.append(((composite(R, c, acc, gt, bg, flag) - gt) ** 2).mean(1))
     return float(-10 * torch.log10(torch.cat(err).mean()))
 
 # ---------------------------------------------------------------- mesh
@@ -370,17 +376,19 @@ def extract(R, data, od, res):
 
 @torch.no_grad()
 def photo_texture(R, data, mesh, od, per_station=6):
-    """vertex colour = visibility-tested, cos^3-weighted mean of the photos (refined poses)."""
+    """vertex colour = visibility-tested, cos^3-weighted mean of the photos (refined poses), each photo's exposure divided
+    out. Blown-out pixels only count where no photo shows the spot properly: they lose the hue (orange turns yellow, then white)."""
     V = mesh.vertices.astype(np.float64); N = mesh.vertex_normals; Xn = (V - data["ctr"]) / SC
     acc = np.zeros((len(V), 3)); wsum = np.zeros(len(V))
     Rd = skew_exp(R.pw).cpu().numpy(); pt = R.pt.cpu().numpy(); Mr = R.Mr.cpu().numpy(); Mt = R.Mt.cpu().numpy(); C = np.array(data["C"])
+    lg = (R.lg[R.fag][:, None] + R.fg).cpu().numpy()
     pg = np.asarray(data["pg"]); ag = np.asarray(data["ag"]); names = data["app_names"]
     normal = np.array([("_pass" not in nm or nm.endswith("_pass0")) and not nm.startswith("push") for nm in names])
     for si, kind in enumerate(data["pose_kind"]):
         if kind[0] != "station": continue
-        fis = np.nonzero((pg == si) & normal[ag])[0]
-        if len(fis) == 0: continue
-        fis = fis[np.linspace(0, len(fis) - 1, min(per_station, len(fis))).round().astype(int)]
+        fis = []
+        for g in np.unique(ag[(pg == si) & normal[ag]]):   # exposure brackets are groups of their own: fewer photos of each
+            q = np.nonzero((pg == si) & (ag == g))[0]; fis += q[np.linspace(0, len(q) - 1, min(per_station // 2 if "_x" in names[g] else per_station, len(q))).round().astype(int)].tolist()
         for fi in fis:
             Rinv = np.linalg.inv(Mr[fi]); P = SC * ((Rd[si].T @ (Xn - pt[si]).T).T - Mt[fi]) @ Rinv.T  # object -> chassis
             u, dep = cam.project(par, P); ui = np.round(u).astype(int)
@@ -392,9 +400,11 @@ def photo_texture(R, data, mesh, od, per_station=6):
             w = np.where(vis & (cosv > 0.2), cosv ** 3, 0.0)
             fp = data["names"][fi]; fp = fp if os.path.isabs(fp) else os.path.join(TOOLS, fp)  # prep stores paths relative to tools/
             img = cv2.imread(fp); cidx = np.nonzero(w)[0]
-            acc[cidx] += w[cidx, None] * img[ui[cidx, 1], ui[cidx, 0]][:, ::-1]; wsum[cidx] += w[cidx]
+            px = img[ui[cidx, 1], ui[cidx, 0]][:, ::-1].astype(np.float64); ex = np.exp(lg[fi])
+            wc = w[cidx] * np.where(px.max(1) >= 250, 1e-3, min(1.0, ex.mean()))   # darker photos are noisier
+            acc[cidx] += wc[:, None] * px / ex; wsum[cidx] += wc
     has = wsum > 0; col = np.asarray(mesh.visual.vertex_colors)[:, :3].astype(float).copy()
-    col[has] = acc[has] / wsum[has, None]
+    col[has] = acc[has] / wsum[has, None]; col *= 255 / np.maximum(col.max(1, keepdims=True), 255)   # brighter than white: keep the hue
     m2 = mesh.copy(); m2.visual.vertex_colors = np.c_[col.clip(0, 255).astype(np.uint8), np.full(len(col), 255, np.uint8)]
     m2.export(os.path.join(od, "mesh.ply")); return float(has.mean())
 

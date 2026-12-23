@@ -21,29 +21,38 @@ def arg(a, k, d): return type(d)(a[a.index(k) + 1]) if k in a else d
 
 def bright(im): return float(np.mean(cv2.resize(cv2.cvtColor(im, cv2.COLOR_BGR2GRAY), None, fx=0.25, fy=0.25)))
 
+def bracket_ok(r, m): return r < 0.5 + 0.5 * m if m < 1 else r > 1.0 + 0.3 * (m - 1.0)   # the exposure really changed (a brighter one clips)
+
+def exposure_for(cur, m):
+    """camera settings for m x the current brightness, and the ones to put back. In bright light the auto exposure is already
+    near the lowest gain (a scan with a bright object got no darker photo at all): the rest is taken from the exposure time."""
+    g = cur["analogue_gain"] * m; new = {"analogue_gain": int(np.clip(round(g), GAIN_MIN, GAIN_MAX))}
+    if g < GAIN_MIN: new["exposure"] = max(1, int(round(cur["exposure"] * g / GAIN_MIN)))
+    return new, {k: int(cur[k]) for k in new}
+
 def bracket(fctx, cc, mults, base_b, fd, z, i, out):
-    """dark frames at this height. The camera shows a gain change for ONE frame ~0.15 s later (then auto exposure
+    """darker (m < 1) or brighter (m > 1, black objects) frames at this height. The camera shows a gain change for ONE frame ~0.15 s later (then auto exposure
     takes over again), and a slow snapshot can miss it: short tries, the gain is set again if no dark frame came."""
     for m in mults:
-        g0 = int(cc.get(["analogue_gain"])["analogue_gain"]); gm = int(max(GAIN_MIN, round(g0 * m))); got = None
+        new, old = exposure_for(cc.get(CONTROLS), m); got = None
         for att in range(4):
-            fctx.apply({"analogue_gain": gm}); t0 = time.time()
+            fctx.apply(new); t0 = time.time()
             while time.time() - t0 < 0.6:
                 d, im = snap(); r = bright(im) / max(base_b, 1)
-                if got is None or r < got[1]: got = (d, r)
-            fctx.apply({"analogue_gain": g0})
-            if got[1] < 0.5 + 0.5 * m: break
+                if got is None or (r < got[1] if m < 1 else r > got[1]): got = (d, r)
+            fctx.apply(old)
+            if bracket_ok(got[1], m): break
             time.sleep(0.4)
-        if got[1] >= 0.5 + 0.5 * m: print(f"  Z {z}: bracket x{m} not captured (darkest {got[1]:.2f})", flush=True); continue
+        if not bracket_ok(got[1], m): print(f"  Z {z}: bracket x{m} not captured (brightness x{got[1]:.2f})", flush=True); continue
         f = f"z{z:07.2f}_x{m:g}.jpg"; open(os.path.join(fd, f), "wb").write(got[0])
-        out.append(dict(k=i, file=f, z=z, exp_mult=m, ratio=round(got[1], 3), gain=gm, gain_auto=g0, tries=att + 1))
+        out.append(dict(k=i, file=f, z=z, exp_mult=m, ratio=round(got[1], 3), gain=new["analogue_gain"], gain_auto=old["analogue_gain"], exposure=new.get("exposure"), tries=att + 1))
     t0 = time.time(); prev = None
     while time.time() - t0 < 2.0:   # auto exposure back (settles ~0.95 of before): two steady snapshots
         _, im = snap(); b = bright(im)
         if prev is not None and abs(b - prev) < 0.02 * prev and b > 0.85 * base_b: break
         prev = b
 
-GAIN_MIN = 64
+GAIN_MIN, GAIN_MAX = 64, 8192; CONTROLS = ["analogue_gain", "exposure"]
 
 def snap():
     for att in range(5):
@@ -75,7 +84,7 @@ def main():
     if u1io.camera_mode() == "stock": settle = max(settle, 1.4)   # the stock picture trails ~1.3 s
     fctx = cc = None
     if mults:
-        fctx = u1io.exposure_override({"analogue_gain": int(u1io.CameraControl().get(["analogue_gain"])["analogue_gain"])}); cc = fctx.__enter__()
+        fctx = u1io.exposure_override({k: int(v) for k, v in u1io.CameraControl().get(CONTROLS).items()}); cc = fctx.__enter__()
         import atexit; done = []
         def _restore():
             if not done: done.append(1); fctx.__exit__(None, None, None)

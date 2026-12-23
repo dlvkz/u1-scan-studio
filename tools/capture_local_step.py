@@ -21,10 +21,11 @@ import os, sys, json, time
 import numpy as np, cv2
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 import u1io, printer_rec
+from capture_step_sweep import bracket_ok, exposure_for, CONTROLS
 
 def arg(a, k, d): return type(d)(a[a.index(k) + 1]) if k in a else d
 def bright(im): return float(np.mean(cv2.resize(cv2.cvtColor(im, cv2.COLOR_BGR2GRAY), None, fx=0.25, fy=0.25)))
-GAIN_MIN, HOLD, GAP = 64, 0.15, 0.3   # a gain change darkens frames +0.07..+0.21 s only (auto exposure takes over)
+HOLD, GAP = 0.15, 0.3   # a gain change darkens frames +0.07..+0.21 s only (auto exposure takes over)
 
 def main():
     a = sys.argv; out, z0, z1 = a[1], float(a[2]), float(a[3]); st = arg(a, "--step", 1.5)
@@ -45,18 +46,18 @@ def main():
     rec = printer_rec.PrinterRec("lstep_" + os.path.basename(os.path.normpath(out)), max_s=900).start()
     fctx = cc = None; shots = []   # (z, t_m400, [(m, t_flash, g0, gm)])
     if mults:
-        fctx = u1io.exposure_override({"analogue_gain": int(u1io.CameraControl().get(["analogue_gain"])["analogue_gain"])}); cc = fctx.__enter__()
+        fctx = u1io.exposure_override({k: int(v) for k, v in u1io.CameraControl().get(CONTROLS).items()}); cc = fctx.__enter__()
     try:
         for i, z in enumerate(zl):
-            g0 = int(cc.get(["analogue_gain"])["analogue_gain"]) if mults else None   # read during the bed's own time
+            cur = cc.get(CONTROLS) if mults else None   # read during the bed's own time
             u1io.gcode(f"G0 Z{z:.3f} F{fz:.0f}\nM400"); te = u1io.now(); fl = []
             if mults:
                 while u1io.now() < te + settle + 0.05: time.sleep(0.003)   # the normal frame comes first
                 for q, mm in enumerate(mults):
-                    if q and gap > 0: fctx.apply({"analogue_gain": g0}); time.sleep(gap)   # old scheme: restore, wait out the overshoot
-                    gm = int(max(GAIN_MIN, round(g0 * mm))); tf = u1io.now(); fctx.apply({"analogue_gain": gm}); fl.append((mm, tf, g0, gm))
+                    if q and gap > 0: fctx.apply(old); time.sleep(gap)   # old scheme: restore, wait out the overshoot
+                    new, old = exposure_for(cur, mm); tf = u1io.now(); fctx.apply(new); fl.append((mm, tf, old["analogue_gain"], new["analogue_gain"]))
                     time.sleep(HOLD)
-                fctx.apply({"analogue_gain": g0})
+                fctx.apply(old)
             else:
                 while u1io.now() < te + settle + 0.05: time.sleep(0.003)
             shots.append((z, te, fl))
@@ -76,7 +77,7 @@ def main():
         for q, (mm, tf, g0, gm) in enumerate(fl):
             t_end = min(tf + 0.24, fl[q + 1][1] + 0.03) if q + 1 < len(fl) else tf + 0.24   # chained: stop before the next gain shows
             w = np.flatnonzero((t > tf + 0.04) & (t < t_end))
-            if len(w): brk_c.append((k, int(w[np.argmin(sz[w])]), mm, g0, gm))
+            if len(w): brk_c.append((k, int(w[np.argmin(sz[w]) if mm < 1 else np.argmax(sz[w])]), mm, g0, gm))
     ids = sorted(set(list(want.values()) + [b[1] for b in brk_c]))
     t1 = time.time(); paths = dict(zip(ids, rec.fetch(ids, os.path.join(out, "_rec"), prefix="r"))); t_fetch = time.time() - t1
     idx = []; base = {}
@@ -88,7 +89,7 @@ def main():
     for k, j, mm, g0, gm in brk_c:
         if k not in base: continue
         z = shots[k][0]; r = bright(cv2.imread(paths[j])) / max(base[k], 1)
-        if r >= 0.5 + 0.5 * mm: print(f"  Z {z}: bracket x{mm} not dark enough ({r:.2f})", flush=True); continue
+        if not bracket_ok(r, mm): print(f"  Z {z}: bracket x{mm} not captured (brightness x{r:.2f})", flush=True); continue
         f = f"z{z:07.2f}_x{mm:g}.jpg"; os.replace(paths[j], os.path.join(fd, f))
         brk.append(dict(k=k, file=f, z=z, exp_mult=mm, ratio=round(r, 3), gain=gm, gain_auto=g0))
     import shutil; shutil.rmtree(os.path.join(out, "_rec"), ignore_errors=True)
