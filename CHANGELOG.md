@@ -16,6 +16,8 @@ Earlier versions: see the [Releases](https://github.com/dlvkz/u1-scan-studio/rel
   against the black chassis. The build now recognises them and carves again with a higher threshold. This recovers the
   height; glossy black parts still need a matte, light coating.
 - **Delete** a whole scan, or a single model of it, in the scan's page. Refused while a job works on the scan.
+- **Files > STL for CAD**: a small closed STL (at most 8,000 triangles, small holes closed) that CAD programs can turn into a
+  solid; the full model has far too many triangles for that.
 - **Jobs** page: step, progress bar and time left of running jobs, for cloud builds too.
 
 ### Fixed

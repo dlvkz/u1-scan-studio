@@ -214,6 +214,8 @@ While a model is built, **Jobs** shows the step, a progress bar and the time lef
 
 Recent scans and **My scans** show the results. **Delete** in a scan's page removes the whole scan with its photos; the
 **Delete** next to a model under *Versions* removes only that model. Both ask first and cannot be undone. **Files** has STL / OBJ / PLY, the 3MFs and the model's folder.
+**STL for CAD** there is a small closed copy (at most 8,000 triangles, small holes closed, no colors) that CAD programs can turn
+into a solid, for example to cut a hole or add a holder.
 
 **Open in Orca (N colors)** opens the model in Snapmaker Orca as a U1 project: its colors are grouped into its main
 colors (up to 4, one per head) and painted on the model, with each filament set to its group's color. The swatches on

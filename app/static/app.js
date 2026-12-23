@@ -344,6 +344,12 @@ async function openInOrca(name, btn, k = 4) {   // the backend opens snapmaker-o
   catch (e) { toast(e.message, 6000); }
   finally { btn.disabled = false; btn.innerHTML = old; if (CUR?.name === name) showPalette(name); }
 }
+$("#cadBtn").onclick = async (e) => {   // made first, so that an error shows as a message, not as a broken download
+  e.preventDefault(); const url = e.currentTarget.href; toast("Making the CAD file…");
+  const r = await fetch(url).catch(() => null);
+  if (!r?.ok) { toast((await r?.json().catch(() => null))?.detail || "the CAD file could not be made", 8000); return; }
+  const a = document.createElement("a"); a.href = url; a.download = ""; document.body.append(a); a.click(); a.remove();
+};
 document.addEventListener("click", (e) => {   // the Files menu: opens on its button, closes on a pick or any other click
   const m = $("#filesMenu"); if (!m) return;
   if (e.target.closest("#filesBtn")) { m.classList.toggle("hidden"); return; }

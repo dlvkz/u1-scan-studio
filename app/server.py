@@ -1213,13 +1213,27 @@ def kit_file(fname: str):
 @app.get("/api/export/{name}")
 def export_mesh(name: str, fmt: str = "stl", colours: int = 4):
     """the final mesh as STL / OBJ / PLY, from the scan's model folder; 3mf: a Snapmaker Orca project with the model
-    painted in up to 4 colour groups (tools/colour3mf.py, made on first request, redone when the model changes)"""
-    if fmt not in ("stl", "obj", "ply", "3mf"): raise HTTPException(400, "fmt: stl, obj, ply or 3mf")
+    painted in up to 4 colour groups (tools/colour3mf.py, made on first request, redone when the model changes);
+    cad: a small closed STL (tools/cad_export.py)"""
+    if fmt not in ("stl", "obj", "ply", "3mf", "cad"): raise HTTPException(400, "fmt: stl, obj, ply, 3mf or cad")
     md = model_folder(name)
+    if fmt == "cad":
+        f = cad_stl(name, md); return FileResponse(f, filename=os.path.basename(f))
     if fmt == "3mf":   # colours=1: one filament (the same project, unpainted)
         f = colour_3mf(name, md, 1 if colours == 1 else 4)
         return FileResponse(f, filename=os.path.basename(f))
     return FileResponse(os.path.join(md, f"{name}.{fmt}"), filename=f"{name}.{fmt}")
+
+CAD_LOCK = threading.Lock()
+def cad_stl(name, md):
+    """<model>/<name>_cad.stl, newer than the model's PLY and the exporter, or made now (~1 s)"""
+    import cad_export
+    ply = os.path.join(md, f"{name}.ply"); out = os.path.join(md, f"{name}_cad.stl")
+    with CAD_LOCK:
+        if not os.path.exists(out) or os.path.getmtime(out) < max(os.path.getmtime(ply), os.path.getmtime(cad_export.__file__)):
+            try: cad_export.export(ply, out)
+            except ValueError as e: raise HTTPException(409, str(e))
+    return out
 
 C3MF_LOCK = {}; C3MF_BG = set()
 def c3mf_path(md, name, k): return os.path.join(md, f"{name}_colour.3mf" if k > 1 else f"{name}_1colour.3mf")
