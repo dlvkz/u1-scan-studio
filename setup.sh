@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # U1 Scan Studio setup (Linux): a private Python 3.10 environment in .venv (uv, no system Python needed), the
-# packages, optionally the model-building packages (NVIDIA graphics card), and an application-menu entry.
+# packages, optionally the model-building packages (NVIDIA graphics card, or AMD Radeon with ROCm), and an application-menu entry.
 #   ./setup.sh [--gpu auto|yes|no] [--no-shortcut]
 # Run again any time: it only adds what is missing. Needs x86_64 and glibc 2.35+ (Ubuntu 22.04, Debian 12, Fedora 36).
 set -euo pipefail
@@ -58,18 +58,30 @@ else
   echo "ok"
 fi
 
-# 4. model building: NVIDIA graphics card only
+# 4. model building: an NVIDIA graphics card (CUDA), or an AMD Radeon card (ROCm, 2026-12-23: GitHub issue #5)
 has_nvidia=0; command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L >/dev/null 2>&1 && has_nvidia=1
-if [ "$GPU" = auto ]; then GPU=$([ $has_nvidia = 1 ] && echo yes || echo no); fi
-if [ "$GPU" = yes ] && [ $has_nvidia = 0 ]; then
-  echo "No NVIDIA driver found (nvidia-smi): skipping model building. Scans can be exported and built on another PC."; GPU=no
+# AMD: a Radeon on the PCI bus (vendor 0x1002) and the ROCm compute device /dev/kfd (amdgpu kernel driver, in the stock
+# kernel); the PyTorch ROCm packages bring their own ROCm libraries, no system ROCm install is needed
+has_amd=0
+if [ -e /dev/kfd ] && grep -qs 0x1002 /sys/class/drm/card*/device/vendor; then has_amd=1; fi
+if [ "$GPU" = auto ]; then GPU=$([ $has_nvidia = 1 ] || [ $has_amd = 1 ] && echo yes || echo no); fi
+if [ "$GPU" = yes ] && [ $has_nvidia = 0 ] && [ $has_amd = 0 ]; then
+  echo "No NVIDIA driver (nvidia-smi) or AMD ROCm device (/dev/kfd) found: skipping model building. Scans can be exported and built on another PC."; GPU=no
 fi
 if [ "$GPU" = yes ]; then
-  step "Model building (PyTorch with CUDA, about 3 GB)"
-  "$UV" pip install --python "$PY" --index-strategy unsafe-best-match -r requirements-gpu.txt
-  "$PY" -c "import torch; print('CUDA:', torch.cuda.is_available(), torch.cuda.get_device_name(0) if torch.cuda.is_available() else '')"
+  if [ $has_nvidia = 1 ]; then
+    step "Model building (PyTorch with CUDA, about 3 GB)"
+    "$UV" pip install --python "$PY" --index-strategy unsafe-best-match -r requirements-gpu.txt
+  else
+    step "Model building (PyTorch with ROCm for the AMD card, about 4 GB)"
+    "$UV" pip install --python "$PY" --index-strategy unsafe-best-match -r requirements-gpu-rocm.txt
+  fi
+  "$PY" -c "import torch; ok = torch.cuda.is_available(); print('GPU:', ok, torch.cuda.get_device_name(0) if ok else '')" || true
+  if [ $has_nvidia = 0 ] && ! [ -r /dev/kfd -a -w /dev/kfd ]; then
+    echo "The AMD card is not usable by your user: add it to the render and video groups (sudo usermod -aG render,video \$USER), log out and in again."
+  fi
 else
-  echo "Model building not installed: this PC scans; export scans to build them on a PC with an NVIDIA card, or build in the cloud (Build on > Cloud)."
+  echo "Model building not installed: this PC scans; export scans to build them on a PC with an NVIDIA card (or an AMD card on Linux), or build in the cloud (Build on > Cloud)."
 fi
 
 # 5. application menu entry

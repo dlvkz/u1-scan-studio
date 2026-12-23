@@ -683,6 +683,9 @@ class Job:
         ld = root if root and os.path.isdir(root) else u1paths.LOGS; os.makedirs(ld, exist_ok=True)
         s.logpath = os.path.join(ld, f"app_{kind}_{time.strftime('%Y%m%d_%H%M%S')}.log")
         e = dict(os.environ); e.update(env or {}); e["PYTHONUNBUFFERED"] = "1"; e["PYTHONIOENCODING"] = "utf-8"
+        # 2026-12-23 (GitHub issue #4: a scan ended with no message at all, the app showed a progress line as the error):
+        # a hard crash (access violation etc.) writes where it happened into the log; the scripts' child processes inherit it
+        e["PYTHONFAULTHANDLER"] = "1"
         with open(s.logpath, "wb") as out:
             s.p = subprocess.Popen(cmd, cwd=os.path.dirname(next(c for c in cmd if c.endswith(".py"))), env=e, stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), start_new_session=os.name != "nt")   # Linux: own session, so closing the window cannot hang it up
@@ -713,6 +716,24 @@ class Job:
                 json.dump(lj, open(lp, "w"), indent=1)
             except Exception: pass
     def running(s): return s.rc is None
+    def error(s):
+        """the message for a failed job: its last log line (every stop and Python error prints one), unless the process
+        died without one (a crash or a kill: Windows NTSTATUS codes, a signal on Linux), which says so and names the log
+        (2026-12-23, GitHub issue #4: "Something went wrong" showed a stroke line from just before the crash)"""
+        last = s.lines[-1] if s.lines else ""
+        if s.rc in (None, 0) or s.stop_requested or s.rc == 1: return last
+        log = os.path.basename(s.logpath)
+        if s.rc < 0:
+            import signal
+            try: why = signal.Signals(-s.rc).name
+            except ValueError: why = f"signal {-s.rc}"
+            why += ", often out of memory" if s.rc == -9 else ""
+        else:
+            c = s.rc & 0xFFFFFFFF
+            why = (f"exit code {c}" if c < 0x10000 else f"error 0x{c:08X}") + {0xC0000005: ", access violation", 0xC00000FD: ", stack overflow", 0xC0000409: ", internal error",
+                                         0xC0000017: ", out of memory", 0xC000013A: ", interrupted"}.get(c, "")
+        where = "the scan's folder" if os.path.dirname(s.logpath) == s.root else "the app's logs folder"
+        return f"The program stopped unexpectedly ({why}) without an error message. The full log is {log} in {where}: please attach it to a GitHub issue."
     def progress(s):
         """phase text, fraction done (0..1) and seconds left, from the log (2026-11-18: the guided Scan view)"""
         now = time.time(); M = s.marks; el = (s.t1 or now) - s.t0
@@ -731,12 +752,12 @@ class Job:
             left = max(0.0, (n - done) * per - ((now - st[-1]) if cur and st else 0.0))
             ph = (f"Scanning: view {min(done + 1, n)} of {n}" if s.kind == "scan" else f"Empty disc: angle {min(done + 1, n)} of {n}")   # short: one line in the run panel
             return dict(phase=ph, frac=round(frac, 3), eta=None if s.rc is not None else round(left), el=round(el), stations=[done, n])
-        if s.kind == "camera":   # capture: 7 disc heights + 6 grid rows (~2.5 min), fit: 4 passes (~2 min), touch: 2 x 19 probes (~2.5 min)
+        if s.kind == "camera":   # capture: 7 disc heights + 6 grid rows (~2.5 min), fit: 4 passes (~2 min), touch: 2 pockets x 2 edges, ~32 probes + 5 photos (~3 min)
             L = s.lines; nd = sum(l.startswith("disc Z") for l in L); ng = sum(l.startswith("grid row") for l in L)
             nb = sum(l.startswith("  B") for l in L); fit = any(l.startswith("## step: fit") for l in L)
             touch = any(l.startswith("## step: touch") for l in L); nt = sum(l.startswith("  touch ") for l in L)
             frac = (0.35 * min(1.0, nd / 7 * 0.3 + ng / 6 * 0.7) if not fit else 0.35 + 0.3 * min(1.0, (nb + 0.5) / 4.5) if not touch
-                    else 0.65 + 0.35 * min(1.0, nt / 38))
+                    else 0.65 + 0.35 * min(1.0, nt / 32))
             ph = ("Touch check: probing two pockets" if touch else "Fitting the camera model" if fit
                   else f"Toolhead grid, row {ng + 1} of 6" if nd >= 7 or ng else "Empty disc, bed heights")
             eta = None if s.rc is not None or frac < 0.05 else round(el / frac * (1 - frac))
@@ -768,7 +789,7 @@ class Job:
         return dict(id=s.id, kind=s.kind, root=os.path.basename(s.root or ""), running=s.running(), rc=s.rc, step=s.step, n=len(s.lines), progress=pr, detail=s.detail,
                     warnings=s.warnings[-6:], kept=s.kept,
                     seconds=round((s.t1 or time.time()) - s.t0), printer=s.printer, stop_requested=s.stop_requested,
-                    last=s.lines[-1] if s.lines else "", cmd=" ".join(os.path.basename(c) if i < 2 else c for i, c in enumerate(s.cmd)))
+                    last=s.lines[-1] if s.lines else "", error=s.error() if s.rc not in (None, 0) else None, cmd=" ".join(os.path.basename(c) if i < 2 else c for i, c in enumerate(s.cmd)))
     def stop(s):
         s.stop_requested = True
         if s.printer:   # between strokes only: tt_scan.py checks <root>/STOP before each stroke and each sweep
@@ -880,7 +901,7 @@ def pipeline_tick():
         j = JOBS.get(P.get("job")); root = safe(name)
         if not j or j.running(): continue
         if j.rc != 0:
-            P.update(stage="stopped" if j.stop_requested else "failed", msg=(j.lines[-1] if j.lines else "")[:300]); P.pop("job"); continue
+            P.update(stage="stopped" if j.stop_requested else "failed", msg=j.error()[:300]); P.pop("job"); continue
         if P["stage"] == "scan":
             if needs_reference(root): P.update(stage="need_reference"); P.pop("job"); continue
             P["stage"] = "process"
@@ -978,7 +999,7 @@ def background_record(b: dict = Body(default={})):
 # another U1 the bundled camera model put the disc 14.6 mm off and the scan stopped; the camera sits in a holder with
 # some give, so every printer gets its own model). tools/calibrate_camera.py: the empty disc at 7 bed heights + the
 # toolhead over a 6 x 6 grid with the bed low (nothing touches the disc), ~4 min, then a joint fit (~1 min).
-CAM_EST_MIN = 7
+CAM_EST_MIN = 8
 def cam_job():
     return next((j for j in reversed(list(JOBS.values())) if j.kind == "camera"), None)
 
@@ -991,7 +1012,7 @@ def camera_state():
     j = cam_job()
     # the touch check probes the PLA disc with the nozzle of the head on the carriage: it must be cold
     return dict(using="printer" if os.path.exists(u1paths.CAM_PRINTER) else "bundled", info=info, est_min=CAM_EST_MIN,
-                job=j.brief() if j and (j.running() or j.rc) else None, err=(j.lines[-1] if j and j.rc not in (None, 0) and j.lines else None))
+                job=j.brief() if j and (j.running() or j.rc) else None, err=(j.error() if j and j.rc not in (None, 0) else None) or None)
 
 @app.post("/api/camera")
 def camera_calibrate():
@@ -1362,7 +1383,7 @@ def model_folder(name):
         json.dump(key, open(mark, "w"))
     return md
 
-# ------------------------------------------------------------------ building needs an NVIDIA GPU (2026-11-23)
+# ------------------------------------------------------------------ building needs an NVIDIA GPU (2026-11-23); Linux: or AMD with ROCm (2026-12-23)
 # user: on PCs without one, "scan only, build elsewhere": scans work anywhere; Build checks the GPU first, and a scan
 # can be exported (station build on the CPU + zip, tools/export_scan.py) and imported on a PC that has one.
 GPU = dict(checked=False, ok=False, name="", why="checking")
@@ -1377,11 +1398,12 @@ def gpu_check():
                            capture_output=True, text=True, timeout=180, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         out = r.stdout + r.stderr; name = next((l[4:].strip() for l in out.splitlines() if l.startswith("GPU ")), "")
         if "No module named 'torch'" in out:   # no PyTorch: no NVIDIA card, or installed without model building
-            nv = sys.platform == "darwin" or shutil.which("nvidia-smi") or os.path.exists(os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "nvidia-smi.exe"))
+            nv = sys.platform == "darwin" or shutil.which("nvidia-smi") or os.path.exists(os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "nvidia-smi.exe")) \
+                 or (sys.platform.startswith("linux") and os.path.exists("/dev/kfd"))   # Linux: an AMD card with ROCm (setup.sh, issue #5)
             GPU.update(ok=False, why=("model building is not installed on this PC: Start menu > U1 Scan Studio > Repair or add model building" if os.name == "nt"
                                       else "model building is not installed on this PC: run " + ("./setup_mac.sh" if sys.platform == "darwin" else "./setup.sh --gpu yes") + " in the app folder") if nv
-                       else "no NVIDIA graphics card found")
-        elif name in ("", "-"): GPU.update(ok=False, why="no NVIDIA graphics card with CUDA found")
+                       else "no NVIDIA graphics card found" + ("" if os.name == "nt" else " (or AMD card with ROCm)"))
+        elif name in ("", "-"): GPU.update(ok=False, why="no NVIDIA graphics card with CUDA found" + (" (or AMD card with ROCm)" if sys.platform.startswith("linux") else ""))
         elif "LIBS ok" not in out: GPU.update(ok=False, name=name, why="model-building components incomplete: " + (out.strip().splitlines() or ["?"])[-1][:160])
         else: GPU.update(ok=True, name=name, why="", slow="TRITON ok" not in out)   # no triton: eager PyTorch (surface_recon), ~6x slower
     except Exception as e: GPU.update(ok=False, why=f"check failed: {str(e)[:120]}")
@@ -1467,7 +1489,7 @@ async def job_start(req: Request):
         if not os.path.isdir(root): raise HTTPException(404, "no such scan")
         if o.get("cloud"): cloud_need()
         elif GPU["checked"] and not GPU["ok"]:
-            raise HTTPException(409, f"Building the 3D model needs an NVIDIA graphics card ({GPU['why']}). Export the scan and build it on a PC that has one, or build it in the cloud (Build on > Cloud).")
+            raise HTTPException(409, f"Building the 3D model needs an NVIDIA graphics card (on Linux also AMD) ({GPU['why']}). Export the scan and build it on a PC that has one, or build it in the cloud (Build on > Cloud).")
         det = o.get("detail") or "standard"   # processing preset (process_scan.py DETAIL)
         if det not in ("quick", "standard", "fine"): raise HTTPException(400, "detail: quick, standard or fine")
         cmd, env = process_cmd(root, det, o)

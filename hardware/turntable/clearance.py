@@ -57,9 +57,79 @@ def object_mask(img, static=None, disc=None):
     cs, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE); cv2.drawContours(m, cs, -1, 1, -1)
     return cv2.dilate(m, np.ones((31, 31), np.uint8))
 
+# 2026-12-23 (GitHub issue #2: a camera with a colour tint made the printer's grey parts read as "coloured", the whole
+# photo became object, every turn warned "toolhead path not clear"; user: "color correction is not the way"): with an
+# empty-disc library filmed through THIS camera (process_scan.pick_library: the user's own recording, or the bundled one
+# on the printer it was recorded on), object = what differs from the empty disc at the same angle and bed Z. The library
+# photo is shifted by the static scene and its disc warped to the photo's disc pose (tt_build, as for the model's
+# backgrounds); a pixel counts only if its colour (chromaticity) lies outside the library's local min..max (3 px) by
+# more than BG_T, see bg_mask. The tint is in both photos and cancels.
+# No such library: the colour test above (object_mask). Only ever used for the warning; never stops a scan by default.
+BG = {}            # set_library(): dir, [(r_k dir, pose, {Z: file})] per angle
+BG_T, BG_ENV, BG_MAX_DEG = 0.035, 7, 8.0
+def set_library(ld):
+    """use the empty-disc library ld (tt_scan.py --library) for the object masks; None: the colour test"""
+    BG.clear()
+    if not ld: return
+    lj = json.load(open(os.path.join(ld, "library.json"))); ext = [os.path.join(os.path.dirname(ld), x) for x in lj.get("parts", [])]
+    ang = []
+    for k in range(len(lj.get("thetas") or [])):
+        passes = []
+        for d in [os.path.join(ld, f"r{k}")] + [os.path.join(x, f"r{k}") for x in ext]:
+            if not os.path.exists(os.path.join(d, "pose.json")): continue
+            ix = {round(float(e["z"]), 2): os.path.join(d, "frames", e["file"]) for e in json.load(open(os.path.join(d, "frames", "index.json")))}
+            passes.append((json.load(open(os.path.join(d, "pose.json"))), ix))
+        if passes: ang.append(passes)
+    if ang: BG.update(dir=ld, angles=ang)
+
+def background(pose, Z):
+    """the library photo for a photo taken with the disc at pose and the bed at Z, aligned to it; None if there is none
+    (no library, no angle within BG_MAX_DEG, or Z not recorded)"""
+    if not BG: return None, None
+    best = None
+    for passes in BG["angles"]:
+        for pr, ix in passes:
+            f = ix.get(round(float(Z), 2)); d = abs((pr["theta"] - pose["theta"] + 180) % 360 - 180)
+            if f and d <= BG_MAX_DEG and (best is None or d < best[0]): best = (d, pr, f)
+    if best is None: return None, None
+    ref = cv2.imread(best[2]); return (ref, best[1]) if ref is not None else (None, None)
+
+def bg_mask(img, pose, Z):
+    """object mask from the difference to the aligned empty-disc photo (same morphology as object_mask); None: no library photo"""
+    ref, pr = background(pose, Z)
+    if ref is None: return None
+    import tt_build
+    dx, dy = tt_build.chassis_shift(img, ref)
+    if np.hypot(dx, dy) > 12.0: dx = dy = 0.0   # an object in the chassis window (tt_build.chassis_shift_robust): no shift
+    ref = tt_build.warp_disc(tt_build.shift_img(ref, dx, dy), Z, pr, pose, centred=True)
+    # COLOUR difference, not brightness: the auto exposure changes with an object in view and the light differs between
+    # the empty-disc recording and the scan, locally too (cup scan: the disc front clipped white, grey in the recording),
+    # so brightness differences flag the disc where the toolhead passes. The chromaticity b, g, r / (b + g + r) of the
+    # photo against the library's local range (BG_ENV px): a camera tint is in both photos and cancels, exposure and
+    # light intensity cancel. Like the colour test, a grey object on a grey background is not seen (V > 40 as there).
+    def chroma(x):
+        f = cv2.GaussianBlur(x, (0, 0), 1.5).astype(np.float32); return f / (f.sum(2, keepdims=True) + 30.0)   # +30: dark pixels stay near 0
+    ca, cb = chroma(img), chroma(ref); k = np.ones((BG_ENV, BG_ENV), np.uint8)
+    lo, hi = cv2.erode(cb, k), cv2.dilate(cb, k)
+    # (cup scan 2026-11-30, own library: the whole cup incl. its white lid, which the colour test misses; the disc clean.
+    # A colour-test term where the empty photo is not coloured added nothing on the object and ~11% of noise with a
+    # simulated green tint, so it is not used.)
+    m = (((ca < lo - BG_T) | (ca > hi + BG_T)).any(2) & (cv2.cvtColor(img, cv2.COLOR_BGR2HSV)[..., 2] > 40)).astype(np.uint8)
+    m = cv2.morphologyEx(m, cv2.MORPH_OPEN, np.ones((7, 7), np.uint8)); m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, np.ones((31, 31), np.uint8))
+    cs, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE); cv2.drawContours(m, cs, -1, 1, -1)
+    return cv2.dilate(m, np.ones((31, 31), np.uint8))
+
+def scene_mask(img, disc=None):
+    """object mask for the clearance check: the library difference when there is a library photo for it, else the colour test"""
+    if disc is not None and BG and all(k in disc[0] for k in ("cx", "cy", "theta", "h")):
+        try: m = bg_mask(img, disc[0], disc[1])
+        except Exception as e: m = None; print(f"  empty-disc comparison failed ({type(e).__name__}: {e}): colour test", flush=True)
+        if m is not None: return m
+    return object_mask(img, disc=disc)
+
 def evidence_frame(img, disc=None):
     """object mask at half resolution (max over 2x2: it can only grow), for check_multi evidence lists"""
-    m = object_mask(img, disc=disc); H, W = m.shape; return m[:H // 2 * 2, :W // 2 * 2].reshape(H // 2, 2, W // 2, 2).max((1, 3))
+    m = scene_mask(img, disc=disc); H, W = m.shape; return m[:H // 2 * 2, :W // 2 * 2].reshape(H // 2, 2, W // 2, 2).max((1, 3))
 
 def static_mask(ref):
     """coloured pixels of the empty scene (labels, the camera's view of coloured parts): never proof of empty space"""
@@ -146,7 +216,7 @@ def check_multi(evidence, pose, start_xy, end_xy, r_skip=132.0, save=None, h_top
             # re-masked every earlier sweep frame (~450 by station 11, the station time grew 177 -> 214 s) and the
             # photos held ~2.7 GB
             if img.ndim == 2: m, sc, Hh, Ww = img, 2, 2 * img.shape[0], 2 * img.shape[1]
-            else: m, sc, Hh, Ww = object_mask(img, disc=(pe, Z)), 1, img.shape[0], img.shape[1]
+            else: m, sc, Hh, Ww = scene_mask(img, disc=(pe, Z)), 1, img.shape[0], img.shape[1]
             W = np.c_[Pe, hr_ + pe["h"] - Z]; uv, dep = cam.project(PAR, W)
             u = np.round(uv[:, 0]).astype(int); v = np.round(uv[:, 1]).astype(int)
             inimg = (dep > 0) & (u >= 0) & (v >= 0) & (u < Ww) & (v < Hh); seen[sel] |= inimg

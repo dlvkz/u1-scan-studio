@@ -25,10 +25,18 @@ def backproject(uv, zplane):
     d = (R.T @ np.c_[n, np.ones(len(n))].T).T; C = np.array(PAR["pos"], float); t = (zplane - C[2]) / d[:, 2]
     return C + t[:, None] * d, t > 0
 
-def warp_disc(src, Z, ps, pt, step=4):
+# 2026-12-23: the coarse warp grid on pixel centres (warp_disc). U1_WARP_LEGACY=1: the old grid (benchmarks only)
+CENTRED = os.environ.get("U1_WARP_LEGACY") != "1"
+def warp_disc(src, Z, ps, pt, step=4, centred=None):
     """src photographed with the table at pose ps -> as if at pose pt (same Z): disc-top pixels follow the table,
-    everything else stays. Maps on a coarse grid, upsampled (the mapping is smooth)."""
+    everything else stays. Maps on a coarse grid, upsampled (the mapping is smooth).
+    centred (2026-12-23): the coarse grid on the pixel centres cv2.resize assumes. Without it the whole result is shifted
+    by (step - 1) / 2 = 1.5 px in x and y (identity warp: mean error 14 grey levels on the disc pattern, 0.03 centred).
+    Benchmark (cup_camcal_20261130 copies, Standard): background residual vs the photos -1.0 (disc ring) / -1.2 (static
+    scene) grey levels at all 12 stations, the disc refinement needs ~0.2 mm instead of ~0.45 (it was undoing the shift);
+    mesh vs cup_tt 0.79 mm (old grid 0.81, the Nov build 0.82), within 1 mm 79.5% (77.6), PSNR 19.14 (19.20), euler 2 both."""
     H, W = src.shape[:2]; gy, gx = np.mgrid[0:H + step:step, 0:W + step:step].astype(np.float64)
+    if CENTRED if centred is None else centred: gy += (step - 1) / 2.0; gx += (step - 1) / 2.0
     P, ok = backproject(np.c_[gx.ravel(), gy.ravel()], pt["h"] - Z)
     ct, cs = np.array([pt["cx"], pt["cy"]]), np.array([ps["cx"], ps["cy"]])
     inside = ok & (np.hypot(P[:, 0] - ct[0], P[:, 1] - ct[1]) < R_DISC)

@@ -322,7 +322,7 @@ $("#impFile").onchange = async (e) => {
 };
 $("#expBtn").onclick = async () => {
   if (!CUR) return;
-  if (!await ask({ title: `Export ${CUR.name}?`, text: "Packs the scan into a .zip (several hundred MB) to build it on a PC with an NVIDIA graphics card: there, My scans > Import scan.", ok: "Export" })) return;
+  if (!await ask({ title: `Export ${CUR.name}?`, text: "Packs the scan into a .zip (several hundred MB) to build it on a PC with an NVIDIA graphics card (on Linux also AMD): there, My scans > Import scan.", ok: "Export" })) return;
   try {
     const j = await post(`/api/scans/${encodeURIComponent(CUR.name)}/export`); toast("exporting… (Jobs shows the progress)", 6000);
     const wait = setInterval(async () => {
@@ -467,7 +467,7 @@ showBuildOn();
 const PROC_TIME = { quick: "about 7 min", standard: "about 12 min", fine: "about 20 min" };   // one pass (TURNTABLE.md "Plush flaps", 2026-11-20)
 $("#procBtn").onclick = async () => {
   if (!CUR) return;
-  if (!cloudOn && GPU && GPU.checked && !GPU.ok) { await ask({ title: "No model building on this PC", text: `${GPU.why[0].toUpperCase() + GPU.why.slice(1)}. Export the scan and build it on a PC with an NVIDIA graphics card (there: My scans > Import scan). Or build it in the cloud: Build on > Cloud (Modal).`, ok: "OK", cancel: null, kind: "warn" }); return; }
+  if (!cloudOn && GPU && GPU.checked && !GPU.ok) { await ask({ title: "No model building on this PC", text: `${GPU.why[0].toUpperCase() + GPU.why.slice(1)}. Export the scan and build it on a PC with an NVIDIA graphics card (on Linux also AMD) (there: My scans > Import scan). Or build it in the cloud: Build on > Cloud (Modal).`, ok: "OK", cancel: null, kind: "warn" }); return; }
   const det = $("#procDetail").value;
   const had = CUR.recons.some((r) => r.current);
   if (!await ask({ title: `Build the 3-D model of ${CUR.name}?`, text: `${det[0].toUpperCase() + det.slice(1)} detail, ${cloudOn ? "in the cloud: the photos are uploaded to modal.com, and Modal bills your account" : PROC_TIME[det] + " on the GPU"}.${had ? " The current model is kept for comparison." : ""}`, ok: "Build" })) return;
@@ -603,7 +603,7 @@ function kitPane(allPrinted, S) {
   // the camera step (2026-11-30, user: "show live camera, with estimated overlay position first, then the correct
   // position once done"): the live camera with the overlay drawn through the camera model in use
   const camLive = pane === "cam" && view === "setup";
-  $("#kCamSub").textContent = camRunning() ? "Calibrating: keep the disc empty and the door shut." : "Turntable on, disc empty, door shut. About 7 min.";
+  $("#kCamSub").textContent = camRunning() ? "Calibrating: keep the disc empty and the door shut." : "Turntable on, disc empty, door shut. About 8 min.";
   LIVE_IMG = live ? "#kBgLive" : null;
   if (live && !bgLiveOn) { bgLiveOn = true; bgLiveLoop(); } else if (!live) bgLiveOn = false;
   if (camLive && !camLiveOn) { camLiveOn = true; camLiveLoop(); } else if (!camLive) camLiveOn = false;
@@ -749,8 +749,8 @@ function showGpu() {   // no NVIDIA card: no build after the scan, unless it run
   const no = !cloudOn, auto = $("#gAuto");
   if (no) auto.checked = false; else if (auto.disabled) auto.checked = true;
   auto.disabled = no;
-  $("#gAutoHint").textContent = `No model building on this PC: ${GPU.why}. Scan here, then Export the scan (My scans) and build it on a PC with an NVIDIA graphics card. Or build it in the cloud: Build on > Cloud (Modal).`;
-  $("#gAutoHint").classList.toggle("hidden", !no); $("#procBtn").title = no ? "needs an NVIDIA graphics card on this PC" : ""; renderGuide();
+  $("#gAutoHint").textContent = `No model building on this PC: ${GPU.why}. Scan here, then Export the scan (My scans) and build it on a PC with an NVIDIA graphics card (on Linux also AMD). Or build it in the cloud: Build on > Cloud (Modal).`;
+  $("#gAutoHint").classList.toggle("hidden", !no); $("#procBtn").title = no ? "needs an NVIDIA graphics card on this PC (on Linux also AMD)" : ""; renderGuide();
   $("#procBtn").classList.toggle("primary", !no); $("#expBtn").classList.toggle("primary", no);   // here: export is the way to a model
 }
 $("#gOverride").onchange = async (e) => {

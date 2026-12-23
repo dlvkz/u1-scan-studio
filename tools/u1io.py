@@ -269,9 +269,20 @@ def stock_wake(force=False):
     if ok: _wake[0] = time.time()
     return ok
 
+def control_ok(timeout=4):
+    """the extended firmware's camera control (JSON-RPC /webcam/control, exposure brackets and the printer-side recording's
+    gain lock) answers. 2026-12-23 (GitHub issue #5): stock firmware 2.0.0 serves /webcam/snapshot.jpg too (only while
+    its camera service is awake) but answers /webcam/control with HTTP 503 "Control not available"; the snapshot alone
+    classified it "extended" and every sweep died on the 503."""
+    try:
+        req = urllib.request.Request(HOST + "/webcam/control", data=json.dumps({"jsonrpc": "2.0", "id": 0, "method": "list"}).encode(),
+                                     headers={"Content-Type": "application/json"})
+        return "result" in json.load(urllib.request.urlopen(req, timeout=timeout))
+    except Exception: return False
+
 def detect_camera():
-    """which camera path this printer offers: 'extended', 'stock' or None"""
-    if jpeg_ok(_get("/webcam/snapshot.jpg")): return "extended"
+    """which camera path this printer offers: 'extended' (snapshot + camera control), 'stock' or None"""
+    if jpeg_ok(_get("/webcam/snapshot.jpg")) and control_ok(): return "extended"
     if stock_wake(force=True):
         t0 = time.time()
         while time.time() - t0 < 4:
