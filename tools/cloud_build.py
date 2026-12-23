@@ -100,7 +100,6 @@ def main():
         scan = open(zp, "rb").read()
     key = scan_key(scan, opts); local = bool(os.environ.get("U1_CLOUD_LOCAL")); done = None if local else kept_result(key)
     if done: print("## step: cloud: this model was already built, only its download was missing: nothing is computed again", flush=True)
-    else: print(f"## step: cloud: uploading {len(scan) / 1e6:.0f} MB, starting the GPU (the first time takes some minutes longer)", flush=True)
     def follow(lines):
         nonlocal done
         for x in lines:
@@ -110,7 +109,10 @@ def main():
     elif local:   # test: the same path on this computer, without Modal
         global CODE; CODE = os.path.join(here, ".."); follow(build.local(name, scan, opts, key))
     else:
-        with app.run(): follow(build.remote_gen(name, scan, opts, key))
+        print("## step: cloud: preparing (the first time and after an update this takes some minutes)", flush=True)   # app.run() builds the image
+        with app.run():
+            print(f"## step: cloud: uploading {len(scan) / 1e6:.0f} MB, waiting for a GPU", flush=True)
+            follow(build.remote_gen(name, scan, opts, key))
     if done is None: raise SystemExit("the cloud build ended without a model")
     unpack(done, root)
     pj = os.path.join(root, "process.json"); s = json.load(open(pj)); s.update(root=root, built_on="modal")

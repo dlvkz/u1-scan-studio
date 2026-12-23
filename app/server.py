@@ -719,19 +719,24 @@ class Job:
             eta = None if s.rc is not None or frac < 0.05 else round(el / frac * (1 - frac))
             return dict(phase=ph, frac=round(min(frac, 0.99 if s.rc is None else 1.0), 3), eta=eta, el=round(el))
         if s.kind == "process":
-            steps = [l[len("## step: "):] for _, l in M if l.startswith("## step: ")]
+            T = [(t, l[len("## step: "):]) for t, l in M if l.startswith("## step: ")]; last = T[-1][1] if T else ""
+            nice = next((v for k, v in STEP_TEXT.items() if last.startswith(k)), last or "Starting")
+            setup = lambda x: x.startswith(("packing", "cloud"))   # before a cloud build: takes a minute or many, so it counts neither as progress nor for the time left
+            steps = [x for _, x in T if not setup(x)]
+            if last and setup(last): return dict(phase=nice, frac=0.02, eta=None, el=round(el))
+            work = el - sum(t1 - t for (t, x), (t1, _) in zip(T, T[1:]) if setup(x))
             acc = 0.0; frac = 0.0
             for i, stp in enumerate(steps):
                 w = next((v for k, v in PROC_WEIGHTS.items() if stp.startswith(k)), 0.05)
                 if i < len(steps) - 1: acc += w; continue
                 part = 0.5; its = [l for _, l in M if l.startswith("it ")]
-                if stp.startswith("reconstruct") and its:
+                if stp.startswith("reconstruct"):
+                    part = 0.1   # until the first iteration line; no time left yet either
                     try: part = 0.3 + 0.7 * int(its[-1].split()[1]) / max(1, s.iters)
-                    except ValueError: pass
+                    except (IndexError, ValueError): pass
                 frac = acc + w * part
             frac = min(0.99 if s.rc is None else 1.0, frac / max(1e-6, PROC_TOTAL(steps))); eta = None
-            if s.rc is None and frac > 0.08: eta = round(el / frac * (1 - frac))
-            nice = next((v for k, v in STEP_TEXT.items() if steps and steps[-1].startswith(k)), steps[-1] if steps else "Starting")
+            if s.rc is None and frac > 0.08 and part != 0.1: eta = round(work / frac * (1 - frac))
             return dict(phase=nice, frac=round(frac, 3), eta=eta, el=round(el))
         return dict(phase=s.kind, frac=0.0, eta=None, el=round(el))
     def brief(s):
@@ -771,7 +776,8 @@ LIB_EST_MIN = 20
 PROC_WEIGHTS = {"build": 0.06, "carve": 0.06, "reconstruct pass 1": 0.55, "bake": 0.04, "reconstruct pass 2": 0.3, "mesh": 0.2, "trim": 0.03}
 # 2026-11-20: processing is ONE pass by default (the movement corrections are learned in it; process_scan --passes 2
 # brings the bake + second pass back), so pass 2 / bake only count when they show up in the log (PROC_TOTAL)
-STEP_TEXT = {"cloud": "Sending to the cloud", "packing": "Packing the photos", "build": "Preparing the photos", "carve": "Rough shape", "reconstruct pass 1": "Building the surface",
+STEP_TEXT = {"cloud: preparing": "Cloud: preparing (the first time takes some minutes)", "cloud: uploading": "Cloud: uploading the photos, waiting for a graphics card",
+             "cloud": "Cloud: fetching the finished model", "packing": "Packing the photos", "build": "Preparing the photos", "carve": "Rough shape", "reconstruct pass 1": "Building the surface",
              "bake": "Correcting for object movement", "reconstruct pass 2": "Refining the surface", "mesh": "Making the mesh and colors",
              "trim": "Removing the disc"}
 def PROC_TOTAL(steps):   # the expected total so far: a pass 2 only shows up once the movement check asks for it

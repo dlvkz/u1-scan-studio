@@ -949,7 +949,7 @@ async function renderRun(pipe, loose) {
       <div class="btns"><button class="primary" id="gCont">Disc is empty: continue</button></div>`);
     $("#gCont").onclick = async () => { try { await post(`/api/pipeline/${N}/continue`); toast("empty-disc pass started"); guideTick(); } catch (e) { toast(e.message, 6000); } };
   } else if (P && stage === "process") {   // 2026-11-23 user: "there it should say scan done, printer is free to use now"
-    show("good", `<b>Scan done: the printer is free</b>Take the object off and use the printer as you like. The model builds on this PC.`);
+    show("good", `<b>Scan done: the printer is free</b>Take the object off and use the printer as you like. The model builds ${job && job.cmd.includes("cloud_build.py") ? "in the cloud" : "on this PC"}.`);
   } else if (P && stage === "done") {
     const kj = JOBS.filter((j) => j.root === name && j.kind === "process").slice(-1)[0];
     show("good", `<b>Your 3-D model is ready</b>${kj?.kept?.length ? `<span class="dim">Previous model kept for comparison.</span>` : ""}
