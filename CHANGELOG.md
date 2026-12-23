@@ -41,6 +41,8 @@ Earlier versions: see the [Releases](https://github.com/dlvkz/u1-scan-studio/rel
   rest is now taken from the exposure time. Photos that could not be taken are reported.
 - Colors: blown-out pixels no longer shift the hue, and the darker photos are brought to the same brightness before mixing. Tones
   brighter than white are compressed, so that detail on light surfaces is kept.
+- Poor Wi-Fi: a printer that cannot be reached for a moment no longer ends the scan. Moves are only sent again when the
+  connection never came up, so none can run twice.
 - Object height: light that changes during the measurement (daylight, a lamp) was taken for an object, 262 mm tall in one
   case. The app now compares the last clear height again under the same light.
 - Desktop window: when another program uses port 8765, the app takes the next free port instead of showing that program's page.

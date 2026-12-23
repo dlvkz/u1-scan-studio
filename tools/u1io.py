@@ -10,7 +10,7 @@
   original values to data/camera_restore.json BEFORE changing anything and always restores them (print monitoring
   depends on the camera); restore_pending() repairs a crashed run.
 All times are time.perf_counter() seconds. Host: env U1_HOST, else the app's settings.json (u1paths); tests use a mock."""
-import os, sys, json, time, threading, queue, urllib.request, urllib.parse
+import os, sys, json, time, threading, queue, http.client, urllib.request, urllib.parse
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import u1paths
@@ -39,15 +39,35 @@ def check_z(s):
         if m and float(m.group(1)) > Z_MAX:
             raise SystemExit(f"refusing Z {float(m.group(1)):g}: above Z_MAX {Z_MAX:g} (the bed bottoms out at ~262 with the turntable)")
 
+class _Conn(http.client.HTTPConnection):
+    """poor Wi-Fi: tries again while the connection does not come up. Nothing has been sent by then, so a move can never
+    run twice; an error after sending is not repeated."""
+    def connect(self):
+        t, self.timeout = self.timeout, 10
+        try:
+            for k in range(6):
+                try: super().connect(); break
+                except OSError:
+                    if k == 5: raise
+                    time.sleep(2)
+        finally: self.timeout = t
+        self.sock.settimeout(t)
+class _Retry(urllib.request.HTTPHandler):
+    def http_open(self, req): return self.do_open(_Conn, req)
+
 def gcode(s, timeout=600):
     check_z(s)
     d = urllib.parse.urlencode({"script": s}).encode()
-    r = urllib.request.urlopen(urllib.request.Request(HOST + "/printer/gcode/script", data=d), timeout=timeout).read()
+    r = urllib.request.build_opener(_Retry).open(HOST + "/printer/gcode/script", data=d, timeout=timeout).read()
     if b'"ok"' not in r: raise RuntimeError(r)
 
 def query(objs, timeout=10):
     """objs: 'toolhead=position,homed_axes&motion_report=live_position' style query string."""
-    return json.load(urllib.request.urlopen(HOST + "/printer/objects/query?" + objs, timeout=timeout))["result"]
+    for k in range(3 if timeout >= 10 else 1, 0, -1):   # only reads: may be repeated (the app's status polls stay short)
+        try: return json.load(urllib.request.urlopen(HOST + "/printer/objects/query?" + objs, timeout=timeout))["result"]
+        except OSError as e:
+            if k == 1 or isinstance(e, urllib.error.HTTPError): raise
+            time.sleep(2)
 
 def toolhead():
     return query("toolhead=position,homed_axes")["status"]["toolhead"]
