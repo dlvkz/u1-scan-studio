@@ -18,7 +18,7 @@ sets the carve voxel, the pixel budget, the training length, the mesh resolution
 Progress lines start with "## " (the app shows them as the step); process.json gets the timing of every step.
 --build-only (2026-11-23): only the station build (CPU: layout + backgrounds into the scan folder), e.g. before
 exporting a scan to build it on a PC with an NVIDIA GPU (the other PC then needs no background library).
-usage: python process_scan.py <root> [--detail standard] [--passes N] [--skip-carve] [--moved-mm 1.5] [--moved-deg 1.0] [--build-only]"""
+usage: python process_scan.py <root> [--detail standard] [--passes N] [--skip-carve] [--moved-mm 1.5] [--moved-deg 1.0] [--build-only] [--resume]"""
 import os, sys, json, subprocess, time
 import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
@@ -158,7 +158,9 @@ def main():
     for p in range(1, passes + 1):
         od = f"neus_p{p}"; print(f"## step: reconstruct pass {p}", flush=True)
         warm = p > 1 and cfg.get("warm2", 0) > 0
-        timed(f"recon_p{p}", recon(od, "prep,train,eval", (["--reprep"] if p > 1 else []) + (["--init-from", f"neus_p{p - 1}"] if warm else []),
+        rp = os.path.join(root, od, "report.json")
+        if "--resume" in a and passes == 1 and os.path.exists(rp) and "heldout_psnr" in json.load(open(rp)): print("## already trained", flush=True)   # cloud_build.py
+        else: timed(f"recon_p{p}", recon(od, "prep,train,eval", (["--reprep"] if p > 1 else []) + (["--init-from", f"neus_p{p - 1}"] if warm else []),
                                    iters=int(cfg["iters"] * cfg["warm2"]) if warm else None))
         rep = json.load(open(os.path.join(root, od, "report.json"))); rows = movement(root, od, mm_lim, deg_lim)
         moved = [r["station"] for r in rows if r["moved"]]
