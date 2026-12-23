@@ -161,6 +161,13 @@
           <select id="meshSel" title="model version"></select>
           <label class="check"><input type="checkbox" id="shade"> shaded</label>
           <span id="meshInfo" class="dim mono"></span>
+          <span class="spacer"></span>
+          <span id="repTools">
+            <span id="paintTools" class="hidden"><label class="inl">Brush <input type="range" id="brush" min="1" max="15" step="0.5" value="4"><span id="brushMm" class="mono"></span></label>
+              <button id="paintUndo" class="small">Undo</button><button id="paintClear" class="small">Clear</button></span>
+            <button id="paintBtn" class="small" aria-pressed="false" title="Paint the places to repair on the model. Drag beside the model to turn it.">Paint</button>
+            <button id="repBtn" class="small" title="Automatic: removes thin walls and fills hollows that no photo could see, under the object. With painted places: repairs only there. The model before the repair is kept.">Repair</button>
+          </span>
         </div>
         <div id="viewer3d"><div class="video-msg" id="viewerMsg">choose a mesh</div></div>
       </div>

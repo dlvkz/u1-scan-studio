@@ -10,14 +10,18 @@ def is_closed(ms):
     c = ms.current_mesh(); s = manifold3d.Manifold(manifold3d.Mesh(np.array(c.vertex_matrix(), np.float32, order="C"), np.array(c.face_matrix(), np.uint32, order="C")))
     return s.status() == manifold3d.Error.NoError and s.num_tri() > 0
 
+def close(ms):
+    """close small holes; ValueError if that does not work"""
+    if is_closed(ms): return
+    for f in ("meshing_remove_duplicate_faces", "meshing_repair_non_manifold_edges", "meshing_repair_non_manifold_vertices"): ms.apply_filter(f)
+    ms.apply_filter("meshing_close_holes", maxholesize=1000, selfintersection=False)   # False: do not leave a hole open to avoid a self-intersection
+    if not is_closed(ms): raise ValueError("this model has holes that could not be closed: use the STL and repair it in your slicer or CAD program")
+
 def export(src, out):
     """ValueError if the mesh cannot be closed. Quadric edge collapse, not manifold3d's simplify: that one leaves
     needle-thin triangles, which SolidCraft refused, and deviates 4-7 times more"""
     m = trimesh.load(src, process=True); ms = pymeshlab.MeshSet(); ms.add_mesh(pymeshlab.Mesh(m.vertices, m.faces))
-    if not is_closed(ms):
-        for f in ("meshing_remove_duplicate_faces", "meshing_repair_non_manifold_edges", "meshing_repair_non_manifold_vertices"): ms.apply_filter(f)
-        ms.apply_filter("meshing_close_holes", maxholesize=1000, selfintersection=False)   # False: do not leave a hole open to avoid a self-intersection
-        if not is_closed(ms): raise ValueError("this model has holes that could not be closed: use the STL and repair it in your slicer or CAD program")
+    close(ms)
     if ms.current_mesh().face_number() > MAX_FACES:
         ms.apply_filter("meshing_decimation_quadric_edge_collapse", targetfacenum=MAX_FACES, preservetopology=True, preservenormal=True, selected=False)   # closing holes leaves a selection
     c = ms.current_mesh()

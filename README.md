@@ -222,7 +222,11 @@ While a model is built, **Jobs** shows the step, a progress bar and the time lef
 
 Recent scans and **My scans** show the results. **Delete** in a scan's page removes the whole scan with its photos; the
 **Delete** next to a model under *Versions* removes only that model. Both ask first and cannot be undone. **Files** has STL / OBJ / PLY, the 3MFs and the model's folder.
-**STL for CAD** there is a small closed copy (at most 8,000 triangles, small holes closed, no colors) that CAD programs can turn
+**Repair** above the model mends places no photo could see (between the legs, under the belly), where the build has to guess:
+thin walls near the plate are removed, hollows filled. What the camera saw stays as it is. With **Paint** you mark a place yourself:
+drag on the model to paint, beside it to turn the view; only there thin bits are removed, small gaps and hollows closed and
+the surface smoothed. The result is a model of its own (files and Orca use it from then on); the one before stays in the model menu, and comes back
+when you delete the repaired one. **STL for CAD** under *Files* is a small closed copy (at most 8,000 triangles, small holes closed, no colors) that CAD programs can turn
 into a solid, for example to cut a hole or add a holder.
 
 **Open in Orca (N colors)** opens the model in Snapmaker Orca as a U1 project: its colors are grouped into its main

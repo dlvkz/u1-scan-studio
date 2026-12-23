@@ -256,11 +256,13 @@ function jobBar(j) {   // the Scan page's progress, without its camera view and 
   return `<div class="bar" role="progressbar" aria-valuenow="${pc}" aria-valuemin="0" aria-valuemax="100"><div style="width:${pc}%"></div></div>
     <div class="row between runmeta"><span>${esc(p.phase || "Starting…")} · ${pc} %</span><span class="dim">${p.eta != null ? `${mins(p.eta)} left` : ""}</span></div>`;
 }
+const REPAIRED = new Set();   // repairs whose result was shown
 let BUSY = [];   // names with a running job at the last look
 function scanBars() {   // My scans: the same bar on the scan's card and in its page; both load again when the job has ended
   const jobOf = (n) => JOBS.find((j) => j.running && j.root === n), ended = BUSY.filter((n) => !jobOf(n));
   BUSY = JOBS.filter((j) => j.running).map((j) => j.root);
   const list = !$("#scanList").classList.contains("hidden");
+  for (const n of ended) { const j = JOBS.filter((x) => x.root === n && x.kind === "repair").slice(-1)[0]; if (j && !REPAIRED.has(j.id)) { REPAIRED.add(j.id); repairDone(j); } }
   if (ended.length && list) return loadScans();
   if (!list && CUR && ended.includes(CUR.name)) return openScan(CUR.name);
   const show = (el, n) => { const j = jobOf(n); el.innerHTML = j ? jobBar(j) : ""; };
@@ -277,8 +279,8 @@ async function renderJobs() {
   const j = JOBS.find((x) => x.id === selJob); if (!j) return;
   $("#logTitle").textContent = `${j.kind} · ${j.root} · ${j.cmd}`;
   const sb = $("#stopBtn"); sb.classList.toggle("hidden", !j.running);
-  sb.textContent = j.kind === "process" ? "Stop processing" : "Stop (between strokes)";
-  sb.onclick = async () => { if (!await ask({ title: "Stop this job?", text: j.kind === "process" ? "" : "A scan stops before its next turn.", ok: "Stop", kind: "danger" })) return; try { toast((await post(`/api/jobs/${j.id}/stop`)).msg, 6000); } catch (e) { toast(e.message); } };
+  sb.textContent = j.kind === "process" ? "Stop processing" : j.kind === "repair" ? "Stop the repair" : "Stop (between strokes)";
+  sb.onclick = async () => { if (!await ask({ title: "Stop this job?", text: j.printer ? "A scan stops before its next turn." : "", ok: "Stop", kind: "danger" })) return; try { toast((await post(`/api/jobs/${j.id}/stop`)).msg, 6000); } catch (e) { toast(e.message); } };
   const L = await fetchLog(j.id); const pre = $("#jobLog"); const atEnd = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 30;
   pre.textContent = L.lines.slice(-3000).join("\n"); if (atEnd) pre.scrollTop = pre.scrollHeight;
 }
@@ -374,7 +376,7 @@ async function openScan(name) {
   $("#dName").textContent = d.name; scanBars();
   $("#procDetail").value = d.plan?.detail || d.process?.detail || "standard";   // process at the detail the scan was captured with
   const hasMesh = d.recons.some((r) => r.meshes.some((m) => m.includes("clean")));
-  $("#dlBtns").classList.toggle("hidden", !hasMesh);
+  $("#dlBtns").classList.toggle("hidden", !hasMesh); $("#repTools").classList.toggle("hidden", !hasMesh);
   $$("#dlBtns a").forEach((a) => a.href = `/api/export/${encodeURIComponent(d.name)}?fmt=${a.dataset.fmt}${a.dataset.k ? `&colours=${a.dataset.k}` : ""}`);
   $("#filesMenu").classList.add("hidden");
   $("#orcaBtn").onclick = () => openInOrca(d.name, $("#orcaBtn"), 4);
@@ -515,6 +517,7 @@ function makeViewer() {
   return v;
 }
 function clearSlot(i) {
+  if (i === 0) { marks = []; paintUi(); }
   const m = viewer.slots[i]; if (m) { viewer.scene.remove(m); m.geometry.dispose(); m.material.dispose(); }
   viewer.slots[i] = null; viewer.names[i] = ""; viewer.mesh = viewer.slots[0]; viewer.dirty = true;
 }
@@ -533,6 +536,62 @@ function frameViewer() {   // slot 1 (comparison) stands to the right of slot 0,
   const info = (m) => `${(m.geometry.index ? m.geometry.index.count / 3 : m.geometry.attributes.position.count / 3).toLocaleString()} faces`;
   const S = a.geometry.boundingBox.getSize(new THREE.Vector3());
   $("#meshInfo").textContent = b ? `left: ${viewer.names[0]} · right: ${viewer.names[1]}` : `${info(a)} · ${S.x.toFixed(0)} × ${S.y.toFixed(0)} × ${S.z.toFixed(0)} mm`;
+}
+// ------------------------------------------------------------------ repair (tools/repair_mesh.py): automatic, or where the user painted
+let marks = [], painting = false;   // marks: strokes, each a list of [x, y, z, radius] in the mesh's mm
+const PAINT = [255, 47, 208];
+function paintUi() {
+  $("#paintBtn").setAttribute("aria-pressed", painting); $("#paintTools").classList.toggle("hidden", !painting); $("#viewer3d").classList.toggle("painting", painting);
+  $("#brushMm").textContent = `${(+$("#brush").value).toFixed(1)} mm`; $("#paintUndo").disabled = $("#paintClear").disabled = !marks.length;
+  $("#repBtn").textContent = marks.length ? "Repair painted places" : "Repair";
+}
+function paintDabs(dabs, fresh) {   // colours the vertices inside the dabs; fresh: from the model's own colours
+  const g = viewer.slots[0].geometry, P = g.attributes.position.array;
+  if (!g.attributes.color) { g.setAttribute("color", new THREE.BufferAttribute(new Uint8Array(P.length).fill(184), 3, true)); viewer.slots[0].material.dispose(); viewer.slots[0].material = meshMat(true); }
+  const C = g.attributes.color, k = C.itemSize, top = C.array instanceof Float32Array ? 255 : 1;
+  g.userData.own = g.userData.own || C.array.slice(); if (fresh) C.array.set(g.userData.own);
+  for (const [x, y, z, r] of dabs) for (let i = 0, j = 0; i < P.length; i += 3, j += k) {
+    const a = P[i] - x, b = P[i + 1] - y, c = P[i + 2] - z;
+    if (a * a + b * b + c * c < r * r) for (let n = 0; n < 3; n++) C.array[j + n] = PAINT[n] / top;
+  }
+  C.needsUpdate = true; viewer.dirty = true;
+}
+function paintSetup(el) {   // a drag that starts on the model paints, one beside it turns the view
+  const ray = new THREE.Raycaster(); let on = null, at = null;
+  const hit = (e) => {
+    const m = viewer?.slots[0]; if (!m) return null;
+    const r = el.getBoundingClientRect(); ray.setFromCamera(new THREE.Vector2((e.clientX - r.left) / r.width * 2 - 1, 1 - (e.clientY - r.top) / r.height * 2), viewer.camera);
+    return ray.intersectObject(m)[0]?.point;
+  };
+  const dab = (p) => { const d = [p.x, p.y, p.z, +$("#brush").value]; on.push(d); paintDabs([d]); };
+  el.addEventListener("pointerdown", (e) => {
+    if (!painting || e.button !== 0) return;
+    const p = hit(e); if (!p) return;
+    e.stopPropagation(); e.preventDefault(); el.setPointerCapture(e.pointerId); on = []; marks.push(on); dab(p); paintUi();   // capture phase: the view does not turn
+  }, true);
+  el.addEventListener("pointermove", (e) => {
+    if (!on) return;
+    if (!at) requestAnimationFrame(() => { const p = on && at && hit(at); at = null; if (p) dab(p); });   // one ray per frame
+    at = e;
+  });
+  const end = () => { on = at = null; }; el.addEventListener("pointerup", end); el.addEventListener("pointercancel", end);
+}
+paintSetup($("#viewer3d"));
+$("#paintBtn").onclick = () => { painting = !painting; if (!painting && marks.length) { marks = []; paintDabs([], true); } paintUi(); };
+$("#brush").oninput = paintUi;
+$("#paintUndo").onclick = () => { marks.pop(); paintDabs(marks.flat(), true); paintUi(); };
+$("#paintClear").onclick = () => { marks = []; paintDabs([], true); paintUi(); };
+$("#repBtn").onclick = async () => {
+  const [src, mesh] = $("#meshSel").value.split("/"), dabs = marks.flat();
+  if (!CUR || mesh !== "mesh_clean.ply") return toast("choose a finished model first");
+  if (!await ask({ title: dabs.length ? "Repair the painted places?" : "Repair this model?", ok: "Repair",
+    text: (dabs.length ? "Only there: thin bits are removed, small gaps and hollows closed, the surface smoothed." : "Under the object, where no photo could see: thin walls are removed and hollows filled. For other places, use Paint first.") + " The model before the repair is kept." })) return;
+  try { await post("/api/jobs", { kind: "repair", name: CUR.name, options: { src, marks: dabs } }); painting = false; paintUi(); toast("repairing the model (about a minute)"); }
+  catch (e) { toast("not started: " + e.message, 6000); }
+};
+function repairDone(j) {
+  if (j.stop_requested) return;
+  toast(j.rc !== 0 ? "not repaired: " + (j.error || "see Jobs") : /nothing to repair/.test(j.last) ? "No faults found. Use Paint to mark a place yourself." : "Model repaired. The one before is in the model menu.", 8000);
 }
 const LOAD_SEQ = [0, 0];
 async function loadMesh(scan, recon, mesh, slot = 0) {
@@ -1018,10 +1077,11 @@ async function renderRun(pipe, loose) {
   const sb = $("#gStop"); sb.classList.toggle("hidden", !(job && job.running));
   if (job && job.running) {
     const lib = job.kind === "library";
-    sb.textContent = job.kind === "process" ? "Stop building" : job.stop_requested ? "Stopping after this step…" : lib ? "Stop recording" : "Stop the scan";
+    sb.textContent = job.kind === "process" ? "Stop building" : job.kind === "repair" ? "Stop the repair" : job.stop_requested ? "Stopping after this step…" : lib ? "Stop recording" : "Stop the scan";
     sb.disabled = !!job.stop_requested;
     sb.onclick = async () => {
       const q = job.kind === "process" ? { title: "Stop building the model?", text: "You can build it again from My scans." }
+                                       : job.kind === "repair" ? { title: "Stop the repair?", text: "The model stays as it is." }
                                        : lib ? { title: "Stop recording?", text: "It stops after the current angle. Continue later from Setup." }
                                        : { title: "Stop the scan?", text: "It stops before the next turn. You can continue it later." };
       if (!await ask({ ...q, ok: "Stop", kind: "danger" })) return;

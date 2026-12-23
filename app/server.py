@@ -465,17 +465,24 @@ def final_dir(sd):
     c = [d for d in glob.glob(os.path.join(sd, "neus_p[0-9]")) if os.path.isdir(d)]
     return os.path.basename(max(c, key=os.path.getmtime)) if c else None
 
+def repair_source(sd, d):
+    """the model that the repaired model <d> was made from (tools/repair_mesh.py), if it is still there"""
+    try: src = json.load(open(os.path.join(sd, d or "", "repair.json")))["source"]
+    except (OSError, ValueError, KeyError): return None
+    return src if os.path.exists(os.path.join(sd, src, "mesh_clean.ply")) else None
+
 def recon_dirs(sd):
     """reconstructions, the current model first, then earlier versions newest first (2026-11-20: rebuilding keeps
     the previous model as <dir>_prev<date>)"""
-    out = []; fin = final_dir(sd)
+    out = []; fin = final_dir(sd); before = []
+    while (s := repair_source(sd, before[-1] if before else fin)) and s not in before: before.append(s)
     for d in glob.glob(os.path.join(sd, "neus*")):
         if not os.path.isdir(d): continue
         b = os.path.basename(d); rp = os.path.join(d, "report.json"); r = json.load(open(rp)) if os.path.exists(rp) else {}
         meshes = [os.path.basename(m) for m in glob.glob(os.path.join(d, "mesh*.ply")) if "view" not in m and not m.endswith(".tmp.ply")]
         if not meshes: continue
-        cur = b == fin; prev = "_prev" in b or "before" in b
-        label = "current model" if cur else ("earlier version" if prev else "other run") + f" · {time.strftime('%d %b %H:%M', time.localtime(os.path.getmtime(d)))}"
+        cur = b == fin; prev = "_prev" in b or "before" in b; fixed = os.path.exists(os.path.join(d, "repair.json"))
+        label = ("repaired model" if fixed else "current model") if cur else ("earlier repair" if fixed else "before the repair" if b in before else "earlier version" if prev else "other run") + f" · {time.strftime('%d %b %H:%M', time.localtime(os.path.getmtime(d)))}"
         out.append(dict(dir=b, psnr=r.get("heldout_psnr"), extent=r.get("extent_mm"), faces=r.get("faces"), meshes=meshes, current=cur, earlier=prev, label=label,
                         images=[os.path.basename(m) for m in glob.glob(os.path.join(d, "*.png"))], mtime=os.path.getmtime(d)))
     out.sort(key=lambda r: (not r["current"], -r["mtime"]))
@@ -569,11 +576,14 @@ def scan_delete(name: str, version: str = ""):
         raise HTTPException(409, "a job is still working on this scan: stop it or wait until it is done")
     if name in MODEL_BUSY: raise HTTPException(409, "the model files are being prepared: try again in a moment")
     if version and version not in [r["dir"] for r in recon_dirs(sd)]: raise HTTPException(404, "no such model")
-    current = bool(version) and version == final_dir(sd)
+    current = bool(version) and version == final_dir(sd); back = repair_source(sd, version) if current else None
     tmp = os.path.join(SCANS, f".deleted_{time.time_ns()}")   # rename first: all or nothing when Windows holds a file open
     try: os.rename(os.path.join(sd, version) if version else sd, tmp)
     except OSError as e: raise HTTPException(409, f"not deleted, a file is in use ({e.strerror}): close programs that show this scan")
-    if current:   # its report and exported files go with it
+    if back:   # a repaired model: the one it was made from is the current model again
+        pj = os.path.join(sd, "process.json"); p = json.load(open(pj)) if os.path.exists(pj) else {}
+        json.dump(dict(p, final=back), open(pj + ".part", "w"), indent=1); os.replace(pj + ".part", pj)
+    elif current:   # its report and exported files go with it
         for f in ("process.json", "model_source.json"):
             if os.path.exists(os.path.join(sd, f)): os.remove(os.path.join(sd, f))
         shutil.rmtree(os.path.join(sd, "model"), ignore_errors=True)
@@ -707,7 +717,7 @@ class Job:
                 break
             else: time.sleep(0.2)
         f.close(); s.rc = s.p.returncode; s.t1 = time.time()
-        if s.kind == "process" and s.rc == 0 and s.root: after_process(s.root)
+        if s.kind in ("process", "repair") and s.rc == 0 and s.root: after_process(s.root)
         if s.kind == "camera" and s.rc == 0: reload_camera()
         if s.kind == "library" and s.rc == 0 and s.root and STATUS.get("head") is not None:
             try:   # record what the backgrounds show: the picked head and the disc colours (process_scan.pick_library)
@@ -782,6 +792,10 @@ class Job:
             frac = min(0.99 if s.rc is None else 1.0, frac / max(1e-6, PROC_TOTAL(steps))); eta = None
             if s.rc is None and frac > 0.08 and part != 0.1: eta = round(work / frac * (1 - frac))
             return dict(phase=nice, frac=round(frac, 3), eta=eta, el=round(el))
+        if s.kind == "repair":
+            last = next((l[len("## step: "):] for _, l in reversed(M) if l.startswith("## step: ")), "")
+            ph, fr = {"looking for faults": ("Looking for faults", 0.1), "repairing": ("Repairing", 0.3), "colors": ("Closing the mesh, colors", 0.6), "pictures": ("Pictures", 0.9)}.get(last, ("Starting", 0.0))
+            return dict(phase=ph, frac=fr if s.rc is None else 1.0, eta=None, el=round(el))
         return dict(phase=s.kind, frac=0.0, eta=None, el=round(el))
     def brief(s):
         try: pr = s.progress()
@@ -854,6 +868,18 @@ def process_cmd(root, det, o=None):
     if o.get("cloud"): cmd[2] = os.path.join(TOOLS, "cloud_build.py")   # same options, run on a rented GPU
     elif o.get("skip_carve"): cmd += ["--skip-carve"]
     return cmd, {"U1_CAMERA": u1paths.cam_file(), "U1_TT_LIGHT": "1", **(CLOUD_ENV if o.get("cloud") else {})}
+
+def repair_cmd(root, o):
+    """tools/repair_mesh.py on one model; o["marks"]: painted places [[x, y, z, radius mm], ...], none: automatic"""
+    src = str(o.get("src") or final_dir(root) or "")
+    if not any(r["dir"] == src and "mesh_clean.ply" in r["meshes"] for r in recon_dirs(root)): raise HTTPException(404, "no such model")
+    cmd = [PY, "-u", os.path.join(TOOLS, "repair_mesh.py"), root, "--src", src]
+    if o.get("marks"):
+        try: M = np.array(o["marks"], float)
+        except (ValueError, TypeError): raise HTTPException(400, "bad marks")
+        if M.ndim != 2 or M.shape[1] != 4 or len(M) > 20000 or not np.isfinite(M).all() or M[:, 3].min() <= 0 or M[:, 3].max() > 50: raise HTTPException(400, "bad marks")
+        f = os.path.join(root, "repair_marks.json"); json.dump(M.round(2).tolist(), open(f, "w")); cmd += ["--marks", f]
+    return cmd
 
 # ------------------------------------------------------------------ optional: build on a rented GPU (tools/cloud_build.py)
 CLOUD_FILE = os.path.join(u1paths.DATA, "modal.toml")   # the user's Modal API token, only in the data folder
@@ -1493,6 +1519,7 @@ async def job_start(req: Request):
         det = o.get("detail") or "standard"   # processing preset (process_scan.py DETAIL)
         if det not in ("quick", "standard", "fine"): raise HTTPException(400, "detail: quick, standard or fine")
         cmd, env = process_cmd(root, det, o)
+    elif kind == "repair": cmd, env = repair_cmd(root, o), {}
     else: raise HTTPException(400, "unknown job kind")
     kept = keep_previous(root) if kind == "process" else []   # a rebuild keeps the previous model as an earlier version
     b = start_job(kind, cmd, root, printer, env, o); JOBS[b["id"]].kept = kept; b["kept"] = kept
