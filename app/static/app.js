@@ -82,6 +82,7 @@ async function pollStatus() {
     const running = JOBS.filter((j) => j.running);
     $("#jobBadge").textContent = running.length; $("#jobBadge").classList.toggle("hidden", !running.length);
     if (view === "jobs") renderJobs();
+    if (view === "scans") scanBars();
   } catch (e) { $("#pChip").textContent = "app backend offline"; $("#pChip").className = "chip bad"; $("#zChip").classList.add("hidden"); $("#camChip").classList.add("hidden"); }
 }
 setInterval(pollStatus, 1000); pollStatus();
@@ -255,6 +256,17 @@ function jobBar(j) {   // the Scan page's progress, without its camera view and 
   return `<div class="bar" role="progressbar" aria-valuenow="${pc}" aria-valuemin="0" aria-valuemax="100"><div style="width:${pc}%"></div></div>
     <div class="row between runmeta"><span>${esc(p.phase || "Starting…")} · ${pc} %</span><span class="dim">${p.eta != null ? `${mins(p.eta)} left` : ""}</span></div>`;
 }
+let BUSY = [];   // names with a running job at the last look
+function scanBars() {   // My scans: the same bar on the scan's card and in its page; both load again when the job has ended
+  const jobOf = (n) => JOBS.find((j) => j.running && j.root === n), ended = BUSY.filter((n) => !jobOf(n));
+  BUSY = JOBS.filter((j) => j.running).map((j) => j.root);
+  const list = !$("#scanList").classList.contains("hidden");
+  if (ended.length && list) return loadScans();
+  if (!list && CUR && ended.includes(CUR.name)) return openScan(CUR.name);
+  const show = (el, n) => { const j = jobOf(n); el.innerHTML = j ? jobBar(j) : ""; };
+  if (list) $$(".scan-card:not(.empty)").forEach((c) => show(c.querySelector(".cardrun"), c.dataset.name));
+  else if (CUR) show($("#dRun"), CUR.name);
+}
 async function renderJobs() {
   const box = $("#jobList");
   box.innerHTML = JOBS.slice().reverse().map((j) => `<div class="job ${j.id === selJob ? "sel" : ""}" data-id="${j.id}">
@@ -292,9 +304,10 @@ async function loadScans() {
   const thumb = (s) => !s.thumb ? "" : `/api/thumb/${encodeURIComponent(s.name)}?v=${Math.round(s.mtime)}`;
   $("#scanList").innerHTML = list.map((s) => `<div class="scan-card" data-name="${esc(s.name)}">
     <div class="thumb" style="background-image:url('${thumb(s)}')"></div>
-    <div class="meta"><span class="state ${s.mesh ? "ready" : /…/.test(s.state) ? "busy" : ""}">${s.mesh ? "model ready" : esc(s.state)}</span><b>${esc(s.name)}</b><span class="dim">${s.detail ? s.detail + " · " : ""}${s.stations} views<br>${new Date((s.created || s.mtime) * 1000).toLocaleString()}</span></div></div>`).join("");
+    <div class="meta"><span class="state ${s.mesh ? "ready" : /…/.test(s.state) ? "busy" : ""}">${s.mesh ? "model ready" : esc(s.state)}</span><b>${esc(s.name)}</b><span class="dim">${s.detail ? s.detail + " · " : ""}${s.stations} views<br>${new Date((s.created || s.mtime) * 1000).toLocaleString()}</span><div class="cardrun"></div></div></div>`).join("");
   padScans();
   $$(".scan-card:not(.empty)").forEach((c) => c.onclick = () => openScan(c.dataset.name));
+  scanBars();
 }
 $("#backBtn").onclick = loadScans;
 $("#impBtn").onclick = () => $("#impFile").click();
@@ -358,7 +371,7 @@ document.addEventListener("click", (e) => {   // the Files menu: opens on its bu
 async function openScan(name) {
   const d = await api(`/api/scans/${encodeURIComponent(name)}`); CUR = d;
   $("#scanList").classList.add("hidden"); $("#scanDetail").classList.remove("hidden");
-  $("#dName").textContent = d.name;
+  $("#dName").textContent = d.name; scanBars();
   $("#procDetail").value = d.plan?.detail || d.process?.detail || "standard";   // process at the detail the scan was captured with
   const hasMesh = d.recons.some((r) => r.meshes.some((m) => m.includes("clean")));
   $("#dlBtns").classList.toggle("hidden", !hasMesh);
