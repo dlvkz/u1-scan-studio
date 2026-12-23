@@ -35,14 +35,73 @@ TOOLS = os.path.dirname(os.path.abspath(__file__))
 def arg(a, k, d): return type(d)(a[a.index(k) + 1]) if k in a else d
 
 # ---------------------------------------------------------------- model
+# Apple GPU: the hash grid as one Metal kernel per direction. The PyTorch operations in HashGrid.forward cost ~90 % of a step there
+# (hundreds of MB of indices and weights per call); same numbers, inactive levels are skipped (their output is 0 anyway).
+METAL = """
+#include <metal_stdlib>
+using namespace metal;
+struct Cell { float3 w; uint3 c; };
+inline Cell cell(float3 x, int r) { float3 p = x * float(r), f = floor(p); return { p - f, uint3(f) }; }
+inline uint slot(uint3 c, int2 m, uint T) {
+    if (m.y) { uint r = m.x + 2; return min((c.x * r + c.y) * r + c.z, T - 1); }
+    return (c.x ^ (c.y * 2654435761u) ^ (c.z * 805459861u)) & (T - 1);   // T: a power of two
+}
+kernel void fwd(device float* out, device const float* x, device const float2* emb, device const int2* meta,
+                constant int& L, constant int& n, constant int& T, uint i [[thread_position_in_grid]]) {
+    float3 p(x[3 * i], x[3 * i + 1], x[3 * i + 2]);
+    for (int l = 0; l < L; l++) {
+        float2 s = 0;
+        if (l < n) {
+            Cell q = cell(p, meta[l].x);
+            for (uint k = 0; k < 8; k++) {
+                uint3 o(k >> 2 & 1, k >> 1 & 1, k & 1); float3 w = select(1 - q.w, q.w, o == 1);
+                s += emb[l * T + slot(q.c + o, meta[l], T)] * (w.x * w.y * w.z);
+            }
+        }
+        out[2 * (i * L + l)] = s.x; out[2 * (i * L + l) + 1] = s.y;
+    }
+}
+kernel void bwd(device atomic_float* ge, device float* gx, device const float* x, device const float2* emb, device const int2* meta,
+                device const float* g, constant int& L, constant int& n, constant int& T, uint i [[thread_position_in_grid]]) {
+    float3 p(x[3 * i], x[3 * i + 1], x[3 * i + 2]), d = 0;
+    for (int l = 0; l < n; l++) {
+        Cell q = cell(p, meta[l].x); float2 v(g[2 * (i * L + l)], g[2 * (i * L + l) + 1]); float3 dl = 0;
+        for (uint k = 0; k < 8; k++) {
+            uint3 o(k >> 2 & 1, k >> 1 & 1, k & 1); float3 w = select(1 - q.w, q.w, o == 1), sg = select(float3(-1), float3(1), o == 1);
+            uint h = l * T + slot(q.c + o, meta[l], T); float2 a = v * (w.x * w.y * w.z);
+            atomic_fetch_add_explicit(ge + 2 * h, a.x, memory_order_relaxed); atomic_fetch_add_explicit(ge + 2 * h + 1, a.y, memory_order_relaxed);
+            dl += dot(emb[h], v) * sg * float3(w.y * w.z, w.x * w.z, w.x * w.y);
+        }
+        d += dl * float(meta[l].x);
+    }
+    gx[3 * i] = d.x; gx[3 * i + 1] = d.y; gx[3 * i + 2] = d.z;
+}
+"""
+class MetalGrid(torch.autograd.Function):
+    lib = None
+    @staticmethod
+    def forward(ctx, x, emb, meta, n):
+        if MetalGrid.lib is None: MetalGrid.lib = torch.mps.compile_shader(METAL)
+        L, T, _ = emb.shape; x = x.contiguous(); out = x.new_empty(len(x), L * 2)
+        if len(x): MetalGrid.lib.fwd(out, x, emb, meta, L, n, T, threads=len(x))
+        ctx.save_for_backward(x, emb, meta); ctx.n = n; return out
+    @staticmethod
+    @torch.autograd.function.once_differentiable
+    def backward(ctx, g):
+        x, emb, meta = ctx.saved_tensors; L, T, _ = emb.shape; ge = torch.zeros_like(emb); gx = torch.empty_like(x)
+        if len(x): MetalGrid.lib.bwd(ge, gx, x, emb, meta, g.contiguous(), L, ctx.n, T, threads=len(x))
+        return gx, ge, None, None
+
 class HashGrid(nn.Module):
     def __init__(s, L=16, Fd=2, T=2 ** 19, base=16, finest=640):
         super().__init__(); b = math.exp(math.log(finest / base) / (L - 1)); s.res = [int(base * b ** l) for l in range(L)]; s.T = T; s.L = L
         s.emb = nn.Parameter(torch.empty(L, T, Fd).uniform_(-1e-4, 1e-4))
         s.register_buffer("off", torch.tensor([[i >> 2 & 1, i >> 1 & 1, i & 1] for i in range(8)]))
-        s.register_buffer("lmask", torch.ones(L)); s.out_dim = L * Fd; s.Fd = Fd
-    def set_active(s, n): s.lmask.copy_((torch.arange(s.L, device=s.lmask.device) < n).float())
+        s.register_buffer("lmask", torch.ones(L)); s.n = L; s.out_dim = L * Fd; s.Fd = Fd
+        s.register_buffer("meta", torch.tensor([[r, (r + 2) ** 3 <= T] for r in s.res], dtype=torch.int32), persistent=False)
+    def set_active(s, n): s.lmask.copy_((torch.arange(s.L, device=s.lmask.device) < n).float()); s.n = n
     def forward(s, x):
+        if dev == "mps": return MetalGrid.apply(x, s.emb, s.meta, s.n)
         out = []
         for l, r in enumerate(s.res):
             p = x * r; p0 = torch.floor(p); w = p - p0; c = p0.long()[:, None, :] + s.off
