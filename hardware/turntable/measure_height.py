@@ -6,7 +6,7 @@ which something new appears just above the horizon line, inside the object's col
 object's highest point: h = Z + Cz. The band above the horizon shows only static chamber parts otherwise (the disc
 and bed stay below it for Z >= 55), so it is compared with the frame at the lowest bed position (Z_MAX).
 Motion: bed Z only, between Z_MAX and Z_END (the range every scan sweep uses), toolhead at the front park spot.
-usage (offline test on a station sweep): python measure_height.py --frames <station dir>"""
+usage (offline test on a station sweep): python measure_height.py --frames <station dir>   | --selftest"""
 import os, sys, json
 import numpy as np, cv2
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE); sys.path.insert(0, os.path.join(HERE, "..", "..", "tools"))
@@ -80,12 +80,36 @@ def measure(shoot, zs, cx, cy, th_xy, log=print, step_check=True):
     log(f"  usable columns {int(cols[2].sum())} of {cols[1] - cols[0] + 1} (toolhead at {th_xy[0]:.0f}, {th_xy[1]:.0f} masked)"); ref = band(shoot(zs[0])); prev = zs[0]; pb = ref
     for z in zs[1:]:
         b = band(shoot(z)); c, n = crossed(ref, b, cols, pb if step_check else None)
+        if c:
+            # daylight through the lid lights up the back wall behind the horizon line within one step and looked like a
+            # 262 mm object (2026-12-23). An object leaves the band again when the bed goes back down, light does not:
+            # compare the last clear height and this one again, both under the light of now. An object crosses every time.
+            for _ in range(3):
+                back = band(shoot(prev if step_check else zs[0])); b = band(shoot(z)); c, n2 = crossed(back, b, cols)
+                if not c: log(f"  Z {z:g}: the light changed ({n} cols), no object"); ref, n = back, n2; break
         log(f"  Z {z:g}: {'CROSSED' if c else 'clear'} ({n} cols)")
         if c: return z + CZ, prev + CZ
         prev = z; pb = b
     return None, zs[-1] + CZ
 
+def selftest():
+    """synthetic: light that switches between two steps is no object; an object is found, also under changing light"""
+    hv = int(np.median(horizon()))
+    def run(top, light_from):
+        k = [0]
+        def shoot(z):
+            k[0] += 1; img = np.full((1080, 1920, 3), 60, np.uint8)
+            if light_from and k[0] >= light_from: img[:, 700:1100] = 120
+            if top and z + CZ < top: img[hv - 60:, 900:1000] = 200
+            return img
+        return measure(shoot, [255.0 - 10 * i for i in range(20)], 135.6, 151.7, (104.0, 31.0), log=lambda m: None)
+    for light in (0, 3, 4, 5, 7):
+        assert run(None, light)[0] is None, light
+        lo, hi = run(150.0, light); assert lo and lo <= 150.0 <= hi, (light, lo, hi)
+    print("ok")
+
 if __name__ == "__main__":
+    if "--selftest" in sys.argv: selftest(); sys.exit()
     d = sys.argv[sys.argv.index("--frames") + 1]; idx = sorted(json.load(open(os.path.join(d, "frames", "index.json"))), key=lambda e: -e["z"])
     pose = json.load(open(os.path.join(d, "pose.json"))) if os.path.exists(os.path.join(d, "pose.json")) else dict(cx=135.6, cy=151.7)
     files = {e["z"]: os.path.join(d, "frames", e["file"]) for e in idx}
