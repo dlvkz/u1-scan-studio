@@ -99,6 +99,7 @@
         <h3><span class="num">4</span> Start</h3>
         <label class="lbl">Name <input id="gName" pattern="[A-Za-z0-9_\-]+" maxlength="60"></label>
         <label class="check"><input type="checkbox" id="gAuto" checked> Build the 3-D model afterwards</label>
+        <label class="inl">Build on <select class="buildOn"><option value="">This computer</option><option value="cloud">Cloud (Modal)</option></select></label>
         <p class="hint hidden" id="gAutoHint"></p>
         <button id="gStart" class="primary big" disabled>Start scan</button>
         <p class="hint" id="gStartHint"></p>
@@ -146,6 +147,7 @@
       <button id="openBtn" title="Open the model's folder">Show folder</button>
       <button id="expBtn" title="Pack this scan into a .zip to build it on another PC (one with an NVIDIA graphics card)">Export</button>
       <label class="inl">Detail <select id="procDetail"><option value="quick">Quick</option><option value="standard" selected>Standard</option><option value="fine">Fine</option></select></label>
+      <label class="inl">Build on <select class="buildOn"><option value="">This computer</option><option value="cloud">Cloud (Modal)</option></select></label>
       <button id="procBtn" class="primary">Build the 3-D model</button>
     </div>
     <div class="detail-grid">
@@ -290,6 +292,14 @@
   <div class="dlg-body"><span id="dlgIcon" class="dlg-icon">?</span><div><h3 id="dlgTitle"></h3><p id="dlgText"></p></div></div>
   <div class="dlg-btns"><button id="dlgCancel">Cancel</button><button id="dlgOk" class="primary">OK</button></div>
 </dialog>
+<dialog id="cloudDlg" class="dlg"><form method="dialog" id="cloudForm">
+  <h3>Build in the cloud (Modal)</h3>
+  <p>The scan's photos are uploaded to modal.com and the model is built there on a rented NVIDIA graphics card. Modal bills your account for it. Create an API token at modal.com under Settings &gt; API Tokens. It is stored on this computer only.</p>
+  <p><label>Token ID<br><input id="cloudId" autocomplete="off" spellcheck="false" placeholder="ak-…" style="width:100%"></label></p>
+  <p><label>Token secret<br><input id="cloudSec" type="password" autocomplete="off" placeholder="as-…" style="width:100%"></label></p>
+  <p id="cloudErr" role="alert" style="color:var(--warn)"></p>
+  <div class="dlg-btns"><button type="button" id="cloudForget" class="danger hidden">Remove token</button><button type="button" id="cloudCancel">Cancel</button><button type="submit" id="cloudOk" class="primary">Save</button></div>
+</form></dialog>
 <script type="module" src="/static/app.js"></script>
 </body>
 </html>

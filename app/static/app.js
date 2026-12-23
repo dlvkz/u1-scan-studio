@@ -400,14 +400,38 @@ async function openScan(name) {
 }
 $("#openBtn").onclick = async () => { if (!CUR) return; const b = $("#openBtn"); b.disabled = true; const t = setTimeout(() => toast("preparing the model files…", 15000), 600);
   try { toast((await post(`/api/open/${encodeURIComponent(CUR.name)}`)).msg); } catch (e) { toast(e.message); } clearTimeout(t); b.disabled = false; };
+// ------------------------------------------------------------------ build here (default) or on a rented GPU (tools/cloud_build.py)
+let cloudOn = store.get("cloud", false);
+const showBuildOn = () => $$(".buildOn").forEach((s) => { s.value = cloudOn ? "cloud" : ""; });
+const setBuildOn = (v) => { cloudOn = v; store.set("cloud", v); showBuildOn(); };
+function cloudToken(state) {   // the token dialog; true once a token is stored
+  return new Promise((res) => {
+    const d = $("#cloudDlg"), done = (v) => { $("#cloudId").value = $("#cloudSec").value = $("#cloudErr").textContent = ""; d.close(); res(v); };
+    if (!state.installed) $("#cloudErr").textContent = "Not installed yet: run the setup again, or pip install -r requirements-cloud.txt.";
+    $("#cloudForget").classList.toggle("hidden", !state.token);
+    $("#cloudForget").onclick = async () => { await post("/api/cloud/forget"); done(false); };
+    $("#cloudCancel").onclick = () => done(state.token); d.oncancel = (e) => { e.preventDefault(); done(state.token); };
+    $("#cloudForm").onsubmit = async (e) => {
+      e.preventDefault(); $("#cloudOk").disabled = true; $("#cloudErr").textContent = "checking…";
+      try { await post("/api/cloud", { token_id: $("#cloudId").value, token_secret: $("#cloudSec").value }); done(true); } catch (err) { $("#cloudErr").textContent = err.message; }
+      $("#cloudOk").disabled = false;
+    };
+    d.showModal();
+  });
+}
+$$(".buildOn").forEach((s) => s.onchange = async () => {
+  if (!s.value) return setBuildOn(false);
+  try { setBuildOn(await cloudToken(await api("/api/cloud"))); } catch (e) { setBuildOn(false); toast(e.message, 6000); }   // always shown: also the way to change or remove the token
+});
+showBuildOn();
 const PROC_TIME = { quick: "about 7 min", standard: "about 12 min", fine: "about 20 min" };   // one pass (TURNTABLE.md "Plush flaps", 2026-11-20)
 $("#procBtn").onclick = async () => {
   if (!CUR) return;
-  if (GPU && GPU.checked && !GPU.ok) { await ask({ title: "No model building on this PC", text: `${GPU.why[0].toUpperCase() + GPU.why.slice(1)}. Export the scan and build it on a PC with an NVIDIA graphics card (there: My scans > Import scan).`, ok: "OK", cancel: null, kind: "warn" }); return; }
+  if (!cloudOn && GPU && GPU.checked && !GPU.ok) { await ask({ title: "No model building on this PC", text: `${GPU.why[0].toUpperCase() + GPU.why.slice(1)}. Export the scan and build it on a PC with an NVIDIA graphics card (there: My scans > Import scan).`, ok: "OK", cancel: null, kind: "warn" }); return; }
   const det = $("#procDetail").value;
   const had = CUR.recons.some((r) => r.current);
-  if (!await ask({ title: `Build the 3-D model of ${CUR.name}?`, text: `${det[0].toUpperCase() + det.slice(1)} detail, ${PROC_TIME[det]} on the GPU.${had ? " The current model is kept for comparison." : ""}`, ok: "Build" })) return;
-  try { const j = await post("/api/jobs", { kind: "process", name: CUR.name, options: { detail: det } }); toast("building the 3-D model" + (j.kept?.length ? " (previous model kept)" : "")); showView("scan"); }
+  if (!await ask({ title: `Build the 3-D model of ${CUR.name}?`, text: `${det[0].toUpperCase() + det.slice(1)} detail, ${cloudOn ? "in the cloud: the photos are uploaded to modal.com, and Modal bills your account" : PROC_TIME[det] + " on the GPU"}.${had ? " The current model is kept for comparison." : ""}`, ok: "Build" })) return;
+  try { const j = await post("/api/jobs", { kind: "process", name: CUR.name, options: { detail: det, cloud: cloudOn } }); toast("building the 3-D model" + (j.kept?.length ? " (previous model kept)" : "")); showView("scan"); }
   catch (e) { toast("not started: " + e.message, 6000); }
 };
 
@@ -867,7 +891,7 @@ $("#gStart").onclick = async () => {
     $("#gPlaced").checked = true;
   }
   const o = gDet === "custom" ? customOptions() : { detail: gDet, drive: "front", local_rec: true };
-  o.auto_process = $("#gAuto").checked;
+  o.auto_process = $("#gAuto").checked; if (cloudOn) o.cloud = true;
   try {
     await post("/api/jobs", { kind: "scan", name, options: o });
     toast("scan started: the printer will move"); $("#gPlaced").checked = false; $("#gOverride").checked = false; guideTick(); pollStatus();
@@ -940,7 +964,7 @@ async function renderRun(pipe, loose) {
     $("#gResume").onclick = async () => {
       try {
         const popts = P.popts || { detail: P.detail };
-        if (wasScan) await post("/api/jobs", { kind: "scan", name, options: { detail: P.detail, drive: "front", local_rec: true, auto_process: true, process: popts } });
+        if (wasScan) await post("/api/jobs", { kind: "scan", name, options: { detail: P.detail, drive: "front", local_rec: true, auto_process: true, process: popts, cloud: !!popts.cloud } });
         else await post("/api/jobs", { kind: "process", name, options: popts });
         toast("restarted"); guideTick();
       } catch (e) { toast(e.message, 6000); }

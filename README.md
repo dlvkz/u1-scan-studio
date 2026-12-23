@@ -152,6 +152,12 @@ folder. It makes `dist/U1 Scan Studio.app`, which can be moved to Applications; 
 Models are built on the Mac's own GPU (Metal), slower than on an NVIDIA card. Scans, settings and logs are in
 `~/.local/share/u1-scan-studio`. Tested with a synthetic scan only, not yet with a real one.
 
+**Building in the cloud (optional):** *Build on > Cloud (Modal)* builds the model on a rented NVIDIA A10 at
+[modal.com](https://modal.com) instead of this computer. It needs a Modal account with a payment method and an API token,
+which the app asks for and keeps in its data folder. The scan's photos are uploaded for the build, and Modal bills your
+account by the second. Off by default. Installed by `setup_mac.sh`; elsewhere `pip install -r requirements-cloud.txt`
+in the app's Python. Not yet run against a real Modal account.
+
 ## First start
 
 **Setup** walks you through five steps:

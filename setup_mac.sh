@@ -8,7 +8,7 @@ APP="$(cd "$(dirname "$0")" && pwd)"; cd "$APP"
 command -v uv >/dev/null || { echo "uv is missing: brew install uv"; exit 1; }
 PY="$APP/.venv/bin/python"
 [ -x "$PY" ] || uv venv .venv --python 3.10 --managed-python
-uv pip install --python "$PY" -r requirements.txt -r requirements-gpu-mac.txt
+uv pip install --python "$PY" -r requirements.txt -r requirements-gpu-mac.txt -r requirements-cloud.txt
 "$PY" tools/gpu.py
 
 B="$APP/dist/U1 Scan Studio.app/Contents"; mkdir -p "$B/MacOS" "$B/Resources"
