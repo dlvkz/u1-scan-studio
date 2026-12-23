@@ -186,6 +186,7 @@ let TRACK = null, trackT = 0, trackBusy = false, nTrack = 0, t0Track = performan
 const grab = document.createElement("canvas");
 async function trackOnce() {
   if (trackBusy || view !== "scan") return;
+  if (performance.now() - trackT < 3000 && JOBS.some((j) => j.running && !j.printer && !j.cmd.includes("cloud_build.py"))) return;   // a build needs the processor: one look every 3 s
   const el = source === "webrtc" ? gVideo : gSnap;
   const w = source === "webrtc" ? gVideo.videoWidth : gSnap.naturalWidth, h = source === "webrtc" ? gVideo.videoHeight : gSnap.naturalHeight;
   if (!w || !h) return;
@@ -403,11 +404,11 @@ $("#openBtn").onclick = async () => { if (!CUR) return; const b = $("#openBtn");
 // ------------------------------------------------------------------ build here (default) or on a rented GPU (tools/cloud_build.py)
 let cloudOn = store.get("cloud", false);
 const showBuildOn = () => $$(".buildOn").forEach((s) => { s.value = cloudOn ? "cloud" : ""; });
-const setBuildOn = (v) => { cloudOn = v; store.set("cloud", v); showBuildOn(); };
+const setBuildOn = (v) => { cloudOn = v; store.set("cloud", v); showBuildOn(); showGpu(); };
 function cloudToken(state) {   // the token dialog; true once a token is stored
   return new Promise((res) => {
     const d = $("#cloudDlg"), done = (v) => { $("#cloudId").value = $("#cloudSec").value = $("#cloudErr").textContent = ""; d.close(); res(v); };
-    if (!state.installed) $("#cloudErr").textContent = "Not installed yet: run the setup again, or pip install -r requirements-cloud.txt.";
+    if (!state.installed) $("#cloudErr").textContent = "Not installed yet: run the setup again.";
     $("#cloudForget").classList.toggle("hidden", !state.token);
     $("#cloudForget").onclick = async () => { await post("/api/cloud/forget"); done(false); };
     $("#cloudCancel").onclick = () => done(state.token); d.oncancel = (e) => { e.preventDefault(); done(state.token); };
@@ -427,7 +428,7 @@ showBuildOn();
 const PROC_TIME = { quick: "about 7 min", standard: "about 12 min", fine: "about 20 min" };   // one pass (TURNTABLE.md "Plush flaps", 2026-11-20)
 $("#procBtn").onclick = async () => {
   if (!CUR) return;
-  if (!cloudOn && GPU && GPU.checked && !GPU.ok) { await ask({ title: "No model building on this PC", text: `${GPU.why[0].toUpperCase() + GPU.why.slice(1)}. Export the scan and build it on a PC with an NVIDIA graphics card (there: My scans > Import scan).`, ok: "OK", cancel: null, kind: "warn" }); return; }
+  if (!cloudOn && GPU && GPU.checked && !GPU.ok) { await ask({ title: "No model building on this PC", text: `${GPU.why[0].toUpperCase() + GPU.why.slice(1)}. Export the scan and build it on a PC with an NVIDIA graphics card (there: My scans > Import scan). Or build it in the cloud: Build on > Cloud (Modal).`, ok: "OK", cancel: null, kind: "warn" }); return; }
   const det = $("#procDetail").value;
   const had = CUR.recons.some((r) => r.current);
   if (!await ask({ title: `Build the 3-D model of ${CUR.name}?`, text: `${det[0].toUpperCase() + det.slice(1)} detail, ${cloudOn ? "in the cloud: the photos are uploaded to modal.com, and Modal bills your account" : PROC_TIME[det] + " on the GPU"}.${had ? " The current model is kept for comparison." : ""}`, ok: "Build" })) return;
@@ -702,13 +703,17 @@ let GPU = null;
 (async function gpuTick() {   // checked once by the backend at start (~10 s: imports torch)
   try { GPU = await api("/api/gpu"); } catch {}
   if (!GPU || !GPU.checked) { setTimeout(gpuTick, 3000); return; }
-  if (!GPU.ok) {
-    $("#gAuto").checked = false; $("#gAuto").disabled = true;
-    $("#gAutoHint").textContent = `No model building on this PC: ${GPU.why}. Scan here, then Export the scan (My scans) and build it on a PC with an NVIDIA graphics card.`;
-    $("#gAutoHint").classList.remove("hidden"); $("#procBtn").title = "needs an NVIDIA graphics card on this PC"; renderGuide();
-    $("#procBtn").classList.remove("primary"); $("#expBtn").classList.add("primary");   // here: export is the way to a model
-  }
+  if (!GPU.ok) showGpu();
 })();
+function showGpu() {   // no NVIDIA card: no build after the scan, unless it runs in the cloud
+  if (!GPU || !GPU.checked || GPU.ok) return;
+  const no = !cloudOn, auto = $("#gAuto");
+  if (no) auto.checked = false; else if (auto.disabled) auto.checked = true;
+  auto.disabled = no;
+  $("#gAutoHint").textContent = `No model building on this PC: ${GPU.why}. Scan here, then Export the scan (My scans) and build it on a PC with an NVIDIA graphics card. Or build it in the cloud: Build on > Cloud (Modal).`;
+  $("#gAutoHint").classList.toggle("hidden", !no); $("#procBtn").title = no ? "needs an NVIDIA graphics card on this PC" : ""; renderGuide();
+  $("#procBtn").classList.toggle("primary", !no); $("#expBtn").classList.toggle("primary", no);   // here: export is the way to a model
+}
 $("#gOverride").onchange = async (e) => {
   if (e.target.checked && !await ask({ title: "Override the checks?", text: "The scan can start with failed checks. Make sure the disc and the object are in place. It never starts while the printer prints.",
     ok: "Override", kind: "warn" })) e.target.checked = false;

@@ -33,7 +33,7 @@ $env:UV_CACHE_DIR = Join-Path $AppDir ".tools\cache"
 $Py = Join-Path $AppDir ".venv\Scripts\python.exe"
 if (-not (Test-Path $Py)) { Step "Python 3.10"; & $Uv venv .venv --python cpython-3.10-windows-x86_64 --managed-python; if ($LASTEXITCODE) { throw "uv venv failed" } }
 Step "Packages"
-& $Uv pip install --python $Py -r requirements.txt; if ($LASTEXITCODE) { throw "package install failed" }
+& $Uv pip install --python $Py -r requirements.txt -r requirements-cloud.txt; if ($LASTEXITCODE) { throw "package install failed" }
 
 # 3. model building: NVIDIA graphics card only
 $hasNvidia = $null -ne (Get-Command nvidia-smi -ErrorAction SilentlyContinue)
@@ -45,7 +45,7 @@ if ($Gpu -eq "yes") {
     Step "Model building (PyTorch with CUDA, about 3 GB)"
     & $Uv pip install --python $Py --index-strategy unsafe-best-match -r requirements-gpu.txt; if ($LASTEXITCODE) { throw "GPU package install failed" }
     & $Py -c "import torch; print('CUDA:', torch.cuda.is_available(), torch.cuda.get_device_name(0) if torch.cuda.is_available() else '')"
-} else { Write-Host "Model building not installed: this PC scans; export scans to build them on a PC with an NVIDIA card." }
+} else { Write-Host "Model building not installed: this PC scans; export scans to build them on a PC with an NVIDIA card, or build in the cloud (Build on > Cloud)." }
 
 # 4. shortcuts
 if (-not $NoShortcut) {

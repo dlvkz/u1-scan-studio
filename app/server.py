@@ -812,7 +812,7 @@ def cloud_state():
     return dict(installed=importlib.util.find_spec("modal") is not None, token=os.path.exists(CLOUD_FILE))
 def cloud_need():
     c = cloud_state()
-    if not c["installed"]: raise HTTPException(409, "the cloud option is not installed: pip install -r requirements-cloud.txt in the app's Python")
+    if not c["installed"]: raise HTTPException(409, "the cloud option is not installed: run the setup again")
     if not c["token"]: raise HTTPException(409, "no Modal API token yet")
 
 @app.get("/api/cloud")
@@ -1423,7 +1423,7 @@ async def job_start(req: Request):
         if not os.path.isdir(root): raise HTTPException(404, "no such scan")
         if o.get("cloud"): cloud_need()
         elif GPU["checked"] and not GPU["ok"]:
-            raise HTTPException(409, f"Building the 3D model needs an NVIDIA graphics card ({GPU['why']}). Export the scan and build it on a PC that has one.")
+            raise HTTPException(409, f"Building the 3D model needs an NVIDIA graphics card ({GPU['why']}). Export the scan and build it on a PC that has one, or build it in the cloud (Build on > Cloud).")
         det = o.get("detail") or "standard"   # processing preset (process_scan.py DETAIL)
         if det not in ("quick", "standard", "fine"): raise HTTPException(400, "detail: quick, standard or fine")
         cmd, env = process_cmd(root, det, o)

@@ -38,7 +38,7 @@ export UV_PYTHON_INSTALL_DIR="$APP/.tools/python" UV_CACHE_DIR="$APP/.tools/cach
 PY="$APP/.venv/bin/python"
 if [ ! -x "$PY" ]; then step "Python 3.10"; "$UV" venv .venv --python 3.10 --managed-python; fi
 step "Packages"
-"$UV" pip install --python "$PY" -r requirements.txt
+"$UV" pip install --python "$PY" -r requirements.txt -r requirements-cloud.txt
 
 # 3. the window (Qt WebEngine) needs a few system libraries: name the missing ones
 step "Checking system libraries"
@@ -69,7 +69,7 @@ if [ "$GPU" = yes ]; then
   "$UV" pip install --python "$PY" --index-strategy unsafe-best-match -r requirements-gpu.txt
   "$PY" -c "import torch; print('CUDA:', torch.cuda.is_available(), torch.cuda.get_device_name(0) if torch.cuda.is_available() else '')"
 else
-  echo "Model building not installed: this PC scans; export scans to build them on a PC with an NVIDIA card."
+  echo "Model building not installed: this PC scans; export scans to build them on a PC with an NVIDIA card, or build in the cloud (Build on > Cloud)."
 fi
 
 # 5. application menu entry

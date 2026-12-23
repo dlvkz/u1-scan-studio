@@ -12,13 +12,14 @@ KEEP_OUT = ("data.pt", "model.pt")   # training data and network: hundreds of MB
 APP_ONLY = ("fastapi", "uvicorn", "python-multipart", "pywebview", "PyQt6", "qtpy", "websocket-client", "paramiko")
 
 def _image():
-    img = modal.Image.debian_slim(python_version="3.10").apt_install("libgl1", "libegl1", "libopengl0", "libglib2.0-0", "libgomp1",
-        "libharfbuzz0b", "libfontconfig1", "libfreetype6")   # pymeshlab
+    img = modal.Image.debian_slim(python_version="3.11").apt_install("libgl1", "libegl1", "libopengl0", "libglib2.0-0", "libgomp1",
+        "libharfbuzz0b", "libfontconfig1", "libfreetype6", "libcom-err2")   # pymeshlab
     if not modal.is_local(): return img   # in the container the image already exists
     root = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
     def reqs(f): return [l.strip() for l in open(os.path.join(root, f), encoding="utf-8") if l.strip() and l[0] not in "#-"]
     img = img.pip_install(*reqs("requirements-gpu.txt"), extra_index_url="https://download.pytorch.org/whl/cu126")
     img = img.pip_install(*[r for r in reqs("requirements.txt") if not r.startswith(APP_ONLY)])
+    img = img.run_commands("python -c 'import torch, cv2, skimage, trimesh, manifold3d, rtree, embreex, pymeshlab, fast_simplification; pymeshlab.MeshSet()'")   # a missing library shows here, not after the paid GPU time
     for d in ("tools", "hardware/turntable"): img = img.add_local_dir(os.path.join(root, d), f"{CODE}/{d}", ignore=["**/__pycache__"])
     return img.add_local_dir(os.path.join(root, "data"), f"{CODE}/data", ignore=["turntable_refs"])
 
