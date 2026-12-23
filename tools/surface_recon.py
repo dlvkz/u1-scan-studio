@@ -382,6 +382,7 @@ def photo_texture(R, data, mesh, od, per_station=6):
     lg = (R.lg[R.fag][:, None] + R.fg).cpu().numpy()
     pg = np.asarray(data["pg"]); ag = np.asarray(data["ag"]); names = data["app_names"]
     normal = np.array([("_pass" not in nm or nm.endswith("_pass0")) and not nm.startswith("push") for nm in names])
+    lg -= lg[[i for i, g in enumerate(ag) if normal[g] and "_x" not in names[g]]].mean(0)   # training fixes the gains only relative to each other: the model is as bright as the normal photos
     for si, kind in enumerate(data["pose_kind"]):
         if kind[0] != "station": continue
         fis = []

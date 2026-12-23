@@ -37,8 +37,8 @@ Earlier versions: see the [Releases](https://github.com/dlvkz/u1-scan-studio/rel
 - Backgrounds were matched to a photo by the brightness of the whole picture, which was 15 to 38 % off in tests with an
   object filling 12 % of it.
 - Darker photos for shiny objects were missing in bright light, where the camera's gain is already near its lowest value: the
-  rest is now taken from the exposure time. Photos that could not be taken are reported. More of
-  them succeed now: the auto exposure is read once it has settled, and a slow connection no longer hides them.
+  rest is now taken from the exposure time. Photos that could not be taken are reported. The auto
+  exposure is now read once it has settled, and the photo is looked for until the camera has answered.
 - Colors: blown-out pixels no longer shift the hue, and the darker photos are brought to the same brightness before mixing. Tones
   brighter than white are compressed, so that detail on light surfaces is kept.
 - Poor Wi-Fi: a printer that cannot be reached for a moment no longer ends the scan. Moves are only sent again when the
