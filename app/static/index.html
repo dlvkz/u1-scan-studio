@@ -99,6 +99,7 @@
         <h3><span class="num">4</span> Start</h3>
         <label class="lbl">Name <input id="gName" pattern="[A-Za-z0-9_\-]+" maxlength="60"></label>
         <label class="check"><input type="checkbox" id="gAuto" checked> Build the 3-D model afterwards</label>
+        <label class="inl" title="A black object blends into the black printer behind it, and parts of the model would go missing. Auto: the app looks at the rough shape and adjusts the build.">Dark object <select class="darkObj"><option value="auto">Auto</option><option value="on">Yes</option><option value="off">No</option></select></label>
         <label class="inl">Build on <select class="buildOn"><option value="">This computer</option><option value="cloud">Cloud (Modal)</option></select></label>
         <p class="hint hidden" id="gAutoHint"></p>
         <button id="gStart" class="primary big" disabled>Start scan</button>
@@ -146,8 +147,10 @@
       </span>
       <button id="openBtn" title="Open the model's folder">Show folder</button>
       <button id="expBtn" title="Pack this scan into a .zip to build it on another PC (one with an NVIDIA graphics card)">Export</button>
+      <button id="delBtn" title="Delete this scan with its photos and models">Delete</button>
       <label class="inl">Detail <select id="procDetail"><option value="quick">Quick</option><option value="standard" selected>Standard</option><option value="fine">Fine</option></select></label>
-      <label class="inl">Build on <select class="buildOn"><option value="">This computer</option><option value="cloud">Cloud (Modal)</option></select></label>
+      <label class="inl" title="A black object blends into the black printer behind it, and parts of the model would go missing. Auto: the app looks at the rough shape and adjusts the build.">Dark object <select class="darkObj"><option value="auto">Auto</option><option value="on">Yes</option><option value="off">No</option></select></label>
+        <label class="inl">Build on <select class="buildOn"><option value="">This computer</option><option value="cloud">Cloud (Modal)</option></select></label>
       <button id="procBtn" class="primary">Build the 3-D model</button>
     </div>
     <div class="detail-grid">

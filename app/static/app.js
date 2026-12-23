@@ -320,6 +320,17 @@ $("#expBtn").onclick = async () => {
   } catch (err) { toast("not exported: " + err.message, 7000); }
 };
 let CUR = null;
+async function deleteScan(version) {   // no version: the whole scan
+  if (!CUR) return;
+  const name = CUR.name, r = version && CUR.recons.find((x) => x.dir === version);
+  if (!await ask({ title: version ? `Delete this model of ${name}?` : `Delete ${name}?`, ok: "Delete", kind: "danger",
+    text: (version ? `${r.label}: the photos and the other models stay.` : "All its photos and models are deleted, with everything in its folder.") + " This cannot be undone." })) return;
+  try {
+    await api(`/api/scans/${encodeURIComponent(name)}${version ? "?version=" + encodeURIComponent(version) : ""}`, { method: "DELETE" });
+    toast(version ? "model deleted" : name + " deleted"); await (version ? openScan(name) : loadScans());
+  } catch (e) { toast("not deleted: " + e.message, 8000); }
+}
+$("#delBtn").onclick = () => deleteScan();
 async function showPalette(name) {   // the colour 3MF's filaments as swatches next to its button
   const p = await api(`/api/palette/${encodeURIComponent(name)}`).catch(() => null);
   if (CUR?.name !== name) return false;
@@ -361,8 +372,9 @@ async function openScan(name) {
   const F = (p) => `/api/file/${encodeURIComponent(d.name)}/${p}`;
   // 2026-11-22 user: "remove this technical details checkbox, just show the info by default, in a compact way so layout
   // stays the same": views (angle, frames, the movement check's shift), versions, frames, images in About this scan
-  $("#reconTbl").innerHTML = '<tr><th>output</th><th class="num">PSNR</th><th class="num">size mm</th></tr>' + d.recons.map((r) =>
-    `<tr><td>${esc(r.dir)}</td><td class="num">${r.psnr ?? "–"}</td><td class="num">${r.extent ? r.extent.map((v) => v.toFixed(0)).join(" × ") : "–"}</td></tr>`).join("");
+  $("#reconTbl").innerHTML = '<tr><th>output</th><th class="num">PSNR</th><th class="num">size mm</th><th></th></tr>' + d.recons.map((r) =>
+    `<tr><td>${esc(r.dir)}</td><td class="num">${r.psnr ?? "–"}</td><td class="num">${r.extent ? r.extent.map((v) => v.toFixed(0)).join(" × ") : "–"}</td><td><button class="small" data-del="${esc(r.dir)}" title="Delete this model, keep the photos">Delete</button></td></tr>`).join("");
+  $$("#reconTbl [data-del]").forEach((b) => b.onclick = () => deleteScan(b.dataset.del));
   const mvp = d.process && d.process.passes && d.process.passes.length ? d.process.passes[d.process.passes.length - 1] : null;
   const mvs = {}; if (mvp) for (const s of mvp.stations) mvs["s" + s.station] = s;
   $("#stTbl").innerHTML = `<tr><th>view</th><th class="num">angle</th><th class="num">frames</th>${mvp ? '<th class="num" title="shift found by the movement check">shift</th>' : ""}</tr>` + d.stations.map((s) => {
@@ -408,6 +420,8 @@ async function openScan(name) {
 $("#openBtn").onclick = async () => { if (!CUR) return; const b = $("#openBtn"); b.disabled = true; const t = setTimeout(() => toast("preparing the model files…", 15000), 600);
   try { toast((await post(`/api/open/${encodeURIComponent(CUR.name)}`)).msg); } catch (e) { toast(e.message); } clearTimeout(t); b.disabled = false; };
 // ------------------------------------------------------------------ build here (default) or on a rented GPU (tools/cloud_build.py)
+let dark = "auto";   // about this object, so not remembered
+$$(".darkObj").forEach((s) => { s.onchange = () => { dark = s.value; $$(".darkObj").forEach((x) => { x.value = dark; }); }; });
 let cloudOn = store.get("cloud", false);
 const showBuildOn = () => $$(".buildOn").forEach((s) => { s.value = cloudOn ? "cloud" : ""; });
 const setBuildOn = (v) => { cloudOn = v; store.set("cloud", v); showBuildOn(); showGpu(); };
@@ -438,7 +452,7 @@ $("#procBtn").onclick = async () => {
   const det = $("#procDetail").value;
   const had = CUR.recons.some((r) => r.current);
   if (!await ask({ title: `Build the 3-D model of ${CUR.name}?`, text: `${det[0].toUpperCase() + det.slice(1)} detail, ${cloudOn ? "in the cloud: the photos are uploaded to modal.com, and Modal bills your account" : PROC_TIME[det] + " on the GPU"}.${had ? " The current model is kept for comparison." : ""}`, ok: "Build" })) return;
-  try { const j = await post("/api/jobs", { kind: "process", name: CUR.name, options: { detail: det, cloud: cloudOn } }); toast("building the 3-D model" + (j.kept?.length ? " (previous model kept)" : "")); showView("scan"); }
+  try { const j = await post("/api/jobs", { kind: "process", name: CUR.name, options: { detail: det, cloud: cloudOn, dark } }); toast("building the 3-D model" + (j.kept?.length ? " (previous model kept)" : "")); showView("scan"); }
   catch (e) { toast("not started: " + e.message, 6000); }
 };
 
@@ -902,7 +916,7 @@ $("#gStart").onclick = async () => {
     $("#gPlaced").checked = true;
   }
   const o = gDet === "custom" ? customOptions() : { detail: gDet, drive: "front", local_rec: true };
-  o.auto_process = $("#gAuto").checked; if (cloudOn) o.cloud = true;
+  o.auto_process = $("#gAuto").checked; if (cloudOn) o.cloud = true; o.dark = dark;
   try {
     await post("/api/jobs", { kind: "scan", name, options: o });
     toast("scan started: the printer will move"); $("#gPlaced").checked = false; $("#gOverride").checked = false; guideTick(); pollStatus();

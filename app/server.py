@@ -559,6 +559,29 @@ def scan_detail(name: str):
                 recons=recon_dirs(sd), process=proc, images=imgs, movement=movement_summary(proc), warnings=warn[-12:],
                 minutes=proc.get("minutes") if proc else None)
 
+@app.delete("/api/scans/{name}")
+def scan_delete(name: str, version: str = ""):
+    """delete a scan for good (photos, poses, models), or with version= only that model (a neus* folder); the app asks first"""
+    sd = safe(name)
+    if os.path.dirname(sd) != SCANS or os.path.basename(sd) != name or name.startswith("."): raise HTTPException(400, "bad scan name")
+    if not os.path.isdir(sd) or os.path.islink(sd): raise HTTPException(404, "no such scan")
+    if any(j.running() and os.path.basename(j.root or "") == name for j in list(JOBS.values())) or (PIPE.get(name) or {}).get("job"):
+        raise HTTPException(409, "a job is still working on this scan: stop it or wait until it is done")
+    if name in MODEL_BUSY: raise HTTPException(409, "the model files are being prepared: try again in a moment")
+    if version and version not in [r["dir"] for r in recon_dirs(sd)]: raise HTTPException(404, "no such model")
+    current = bool(version) and version == final_dir(sd)
+    tmp = os.path.join(SCANS, f".deleted_{time.time_ns()}")   # rename first: all or nothing when Windows holds a file open
+    try: os.rename(os.path.join(sd, version) if version else sd, tmp)
+    except OSError as e: raise HTTPException(409, f"not deleted, a file is in use ({e.strerror}): close programs that show this scan")
+    if current:   # its report and exported files go with it
+        for f in ("process.json", "model_source.json"):
+            if os.path.exists(os.path.join(sd, f)): os.remove(os.path.join(sd, f))
+        shutil.rmtree(os.path.join(sd, "model"), ignore_errors=True)
+    if not version: PIPE.pop(name, None)
+    shutil.rmtree(tmp, ignore_errors=True)
+    if os.path.exists(tmp): raise HTTPException(500, f"removed from the list, but some files are left in {tmp}")
+    return {}
+
 def scan_warning(line):
     """tt_scan warning line -> {text, image}; clearance warnings get a plain sentence"""
     if "WARNING" not in line: return None
@@ -773,11 +796,11 @@ EST_STATION_S = {"quick": 75, "standard": 150, "fine": 190}   # capture seconds 
 # library used the scan default of 150 s per angle until the first angle was measured)
 LIB_EST_MIN = 20
 # processing time shares (cup/owl benchmarks 2026-11-18): build, carve, reconstruct, bake + re-carve, mesh, trim
-PROC_WEIGHTS = {"build": 0.06, "carve": 0.06, "reconstruct pass 1": 0.55, "bake": 0.04, "reconstruct pass 2": 0.3, "mesh": 0.2, "trim": 0.03}
+PROC_WEIGHTS = {"build": 0.06, "carve again": 0.0, "carve": 0.06, "reconstruct pass 1": 0.55, "bake": 0.04, "reconstruct pass 2": 0.3, "mesh": 0.2, "trim": 0.03}
 # 2026-11-20: processing is ONE pass by default (the movement corrections are learned in it; process_scan --passes 2
 # brings the bake + second pass back), so pass 2 / bake only count when they show up in the log (PROC_TOTAL)
 STEP_TEXT = {"cloud: preparing": "Cloud: preparing (the first time takes some minutes)", "cloud: uploading": "Cloud: uploading the photos, waiting for a graphics card",
-             "cloud": "Cloud: fetching the finished model", "packing": "Packing the photos", "build": "Preparing the photos", "carve": "Rough shape", "reconstruct pass 1": "Building the surface",
+             "cloud": "Cloud: fetching the finished model", "packing": "Packing the photos", "build": "Preparing the photos", "carve again": "Dark object found: rough shape again", "carve": "Rough shape", "reconstruct pass 1": "Building the surface",
              "bake": "Correcting for object movement", "reconstruct pass 2": "Refining the surface", "mesh": "Making the mesh and colors",
              "trim": "Removing the disc"}
 def PROC_TOTAL(steps):   # the expected total so far: a pass 2 only shows up once the movement check asks for it
@@ -806,6 +829,7 @@ def process_cmd(root, det, o=None):
     if o.get("passes") not in (None, ""): cmd += ["--passes", str(int(o["passes"]))]
     for k, t in (("voxel", float), ("budget", float), ("iters", int), ("res", float)):   # Custom detail (2026-11-20)
         if o.get(k) not in (None, ""): cmd += ["--" + k, str(t(float(o[k])))]
+    if o.get("dark") in ("on", "off"): cmd += ["--dark", o["dark"]]   # else process_scan.py finds out
     if o.get("cloud"): cmd[2] = os.path.join(TOOLS, "cloud_build.py")   # same options, run on a rented GPU
     elif o.get("skip_carve"): cmd += ["--skip-carve"]
     return cmd, {"U1_CAMERA": u1paths.cam_file(), "U1_TT_LIGHT": "1", **(CLOUD_ENV if o.get("cloud") else {})}
@@ -1443,11 +1467,13 @@ def start_job(kind, cmd, root, printer, env, o):
     j.detail = o.get("detail") or (json.load(open(os.path.join(root, "plan.json"))).get("detail") if os.path.exists(os.path.join(root, "plan.json")) else None) or "standard"
     j.iters = int(float(o.get("iters") or 0)) or {"quick": 2500, "standard": 5000, "fine": 6000}.get(j.detail, 6000)
     JOBS[jid] = j
-    if kind == "scan" and o.get("auto_process") and o.get("cloud"): o["process"] = dict(o.get("process") or {"detail": j.detail}, cloud=True)
+    if kind == "scan" and o.get("auto_process"):
+        for k in ("cloud", "dark"):
+            if o.get(k): o["process"] = dict(o.get("process") or {"detail": j.detail}, **{k: o[k]})
     if kind == "scan" and o.get("auto_process"):   # guided flow: scan -> (reference pass) -> process, see pipeline_tick
         po = o.get("process") or None   # Custom: the build settings (detail preset + overrides) for the process step
         PIPE[os.path.basename(root)] = dict(detail=(po or {}).get("detail") or j.detail, stage="scan", job=jid, t=time.time(), popts=po,
-                                            custom=bool(po and set(po) - {"detail", "cloud"} or any(k in o for k in ("stations", "per", "z_step", "z_top", "z_end", "brackets", "trust_r"))))
+                                            custom=bool(po and set(po) - {"detail", "cloud", "dark"} or any(k in o for k in ("stations", "per", "z_step", "z_top", "z_end", "brackets", "trust_r"))))
     return j.brief()
 
 @app.post("/api/estop")

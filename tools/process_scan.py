@@ -18,7 +18,8 @@ sets the carve voxel, the pixel budget, the training length, the mesh resolution
 Progress lines start with "## " (the app shows them as the step); process.json gets the timing of every step.
 --build-only (2026-11-23): only the station build (CPU: layout + backgrounds into the scan folder), e.g. before
 exporting a scan to build it on a PC with an NVIDIA GPU (the other PC then needs no background library).
-usage: python process_scan.py <root> [--detail standard] [--passes N] [--skip-carve] [--moved-mm 1.5] [--moved-deg 1.0] [--build-only] [--resume]"""
+usage: python process_scan.py <root> [--detail standard] [--passes N] [--skip-carve] [--moved-mm 1.5] [--moved-deg 1.0] [--build-only] [--resume] [--dark auto|on|off]
+--dark: a black object in front of the black chassis loses parts without this; auto looks at the rough shape (is_dark)"""
 import os, sys, json, subprocess, time
 import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
@@ -121,6 +122,19 @@ def movement(root, od, mm_lim, deg_lim):
         rows.append(dict(station=k, deg=round(ang, 2), mm=round(dmm, 2), moved=bool(ang > deg_lim or dmm > mm_lim)))
     return rows
 
+# At 60 the rough shape of a glossy black battery ended at 35 of 85 mm and a black socket adapter's at 28 of 60; at 90 both have
+# their full height. The surface stays poor where nothing tells the object from the chassis: a matte, light coating is the real fix.
+DARK_T = "90"
+
+def is_dark(root):
+    """why the object counts as dark, or None: the rough shape is black, or it ends far below the measured height"""
+    import trimesh
+    m = trimesh.load(os.path.join(root, "carve", "hull.ply"), process=False); z = m.vertices[:, 2]; c = np.asarray(m.visual.vertex_colors)[:, :3].max(1)
+    plan = os.path.join(root, "plan.json"); lo = ((json.load(open(plan)) if os.path.exists(plan) else {}).get("obj_h_measured") or {}).get("lo")
+    side = c[z > 5] if (z > 5).any() else c   # not the rim at the disc, coloured by its pattern
+    if np.median(side) < 100: return f"its surface is black (brightness {np.median(side):.0f} of 255)"
+    if lo and z.max() < 0.8 * lo: return f"the rough shape ends at {z.max():.0f} mm, the object is {lo:.0f} mm tall"
+
 def main():
     a = sys.argv; root = os.path.abspath(a[1]); detail = arg(a, "--detail", "standard")
     if detail not in DETAIL: raise SystemExit(f"--detail: one of {', '.join(DETAIL)}")
@@ -131,7 +145,9 @@ def main():
     # 2026-11-20 plush flaps (TURNTABLE.md "Plush flaps"): dark-on-dark pixels (both photos max channel < 60) are unknown,
     # not background, in the carve and the NeuS labels (owl wing tips in front of the black chassis); neutral shadow on
     # the untextured back wall is not "object" for NeuS (purple flaps). Cup 0.86 mm (0.84 before, within spread).
-    env.setdefault("U1_DARK_T", "60"); env.setdefault("U1_SHADE_UNSURE", "1")
+    dark = arg(a, "--dark", "auto")
+    if dark not in ("auto", "on", "off"): raise SystemExit("--dark: auto, on or off")
+    env.setdefault("U1_DARK_T", DARK_T if dark == "on" else "60"); env.setdefault("U1_SHADE_UNSURE", "1")
     t0 = time.time(); times = {}; summary = dict(root=root, detail=detail, config=cfg, passes=[], times_s=times)
     def timed(name, cmd):
         t = time.time(); run(cmd, env); times[name] = round(time.time() - t, 1)
@@ -153,6 +169,11 @@ def main():
     carve = [PY, "-u", "carve_multi.py", root, "--stride", "1", "--voxel", str(cfg["voxel"])]
     if not ("--skip-carve" in a and os.path.exists(os.path.join(root, "carve", "hull_voxels.npz"))):
         print("## step: carve", flush=True); timed("carve", carve)
+    why = is_dark(root) if dark == "auto" and env["U1_DARK_T"] == "60" else None
+    if why:
+        env["U1_DARK_T"] = DARK_T; print(f"## dark object: {why}", flush=True)
+        if "--skip-carve" not in a: print("## step: carve again for a dark object", flush=True); timed("carve_dark", carve)
+    summary["dark"] = why or dark
     od = None; recon = lambda od_, steps, extra=(), iters=None: [PY, "-u", "surface_recon.py", root, "--fast", "--out", od_, "--steps", steps,
                                                     "--budget", str(cfg["budget"]), "--iters", str(int(iters or cfg["iters"])), "--res", str(cfg["res"]), *extra]
     for p in range(1, passes + 1):
