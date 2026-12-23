@@ -18,6 +18,8 @@ Earlier versions: see the [Releases](https://github.com/dlvkz/u1-scan-studio/rel
 - **Delete** a whole scan, or a single model of it, in the scan's page. Refused while a job works on the scan.
 - **Files > STL for CAD**: a small closed STL (at most 8,000 triangles, small holes closed) that CAD programs can turn into a
   solid; the full model has far too many triangles for that.
+- **Repair** in the scan's page: removes the thin walls and fills the hollows that a build leaves under an object, where no
+  photo could see. **Paint** marks other places to repair on the 3-D model. The model before the repair is kept.
 - Step, progress bar and time left of running jobs on the **Jobs** page and in **My scans** (on the scan's card and in its
   page), for cloud builds too.
 
