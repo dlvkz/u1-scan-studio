@@ -165,7 +165,7 @@ network: allow it, or it cannot reach the printer.
   <img src="docs/media/screenshot_mac_scan.jpg" width="58%" alt="Scan page on a MacBook Pro while the model of a finished scan is being built">
   <img src="docs/media/screenshot_mac_jobs.jpg" width="40%" alt="Jobs page: the running build with its step, progress bar and time left">
 </p>
-<p align="center"><sub>On a MacBook Pro (M4 Pro). Top: a 6 cm toy snowman, scanned and built at Standard in 11 min, not edited.
+<p align="center"><sub>On a MacBook Pro (M4 Pro). Top: a 6 cm toy snowman, scanned in 13 min and built in 11 min at Standard, not edited.
 Below: the same model while it was being built, on the Scan and the Jobs page.</sub></p>
 
 ### Building in the cloud (optional)
