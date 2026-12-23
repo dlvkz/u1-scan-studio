@@ -249,11 +249,17 @@ async function fetchLog(id) {
   const r = await api(`/api/jobs/${id}/log?since=${L.n}`); L.lines.push(...r.lines); L.n = r.n; return L;
 }
 let selJob = null;
+function jobBar(j) {   // the Scan page's progress, without its camera view and marker tracking
+  const p = j.running && j.progress; if (!p) return "";
+  const pc = Math.round((p.frac || 0) * 100);
+  return `<div class="bar" role="progressbar" aria-valuenow="${pc}" aria-valuemin="0" aria-valuemax="100"><div style="width:${pc}%"></div></div>
+    <div class="row between runmeta"><span>${esc(p.phase || "Starting…")} · ${pc} %</span><span class="dim">${p.eta != null ? `${mins(p.eta)} left` : ""}</span></div>`;
+}
 async function renderJobs() {
   const box = $("#jobList");
   box.innerHTML = JOBS.slice().reverse().map((j) => `<div class="job ${j.id === selJob ? "sel" : ""}" data-id="${j.id}">
     <span class="st ${j.running ? "" : j.rc === 0 ? "dim" : ""}">${j.running ? (j.stop_requested ? "stopping…" : "running") : "exit " + j.rc}</span>
-    <b>${esc(j.kind)}</b> ${esc(j.root)}<br><span class="dim">${esc(j.step || j.last).slice(0, 80)}</span></div>`).join("") || '<div class="dim">no jobs yet</div>';
+    <b>${esc(j.kind)}</b> ${esc(j.root)}<br><span class="dim">${esc(j.step || j.last).slice(0, 80)}</span>${jobBar(j)}</div>`).join("") || '<div class="dim">no jobs yet</div>';
   $$("#jobList .job").forEach((d) => d.onclick = () => { selJob = d.dataset.id; renderJobs(); });
   if (!selJob && JOBS.length) selJob = JOBS[JOBS.length - 1].id;
   const j = JOBS.find((x) => x.id === selJob); if (!j) return;
