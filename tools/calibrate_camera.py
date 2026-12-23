@@ -2,7 +2,8 @@
   1. capture (calib_capture.py): the empty disc at several bed heights + the toolhead over a 6 x 6 grid (bed low; the
      nozzle never comes near the disc)
   2. fit (calib_camera.py): camera + disc angle + toolhead points, started from the bundled camera
-  3. touch check: the cold nozzle probes across two pockets 90 deg apart (PROBE, single touches) and compares where
+  3. touch check: the cold nozzle finds two pockets 90 deg apart by their edges (PROBE, single touches; see
+     TOUCH_TARGETS for how, 2026-12-23) and compares where
      they really are with where the new model puts them. The fit assumes the disc centred on the bed's pins: a base off
      its pins is absorbed into the camera model and passes every picture check, but the strokes would then miss the
      pockets. Two pockets 90 deg apart see an offset in any direction (pocket_probe.py, 2026-11-30: the front pocket
@@ -26,10 +27,23 @@ DISC_MAX, TOOL_MAX, TRACKS_MIN, CORNERS_MIN, AXIS_MM, H_MM = 1.6, 1.0, 60, 600, 
 # the camera's place: its holder sits in the same spot on every U1 (the issue's camera: ~3 mm from ours, turned 4.2 deg);
 # further off means the disc was not where the fit assumed it (base off its pins)
 CAM_POS_MM = 8.0
-# touch check: pockets nearest the front drive point and the right side (both in the toolhead's reach), probed over
-# +-SPAN deg in STEP deg; a pocket more than TOUCH_DEG from the model's bearing (0.5 deg = 1.1 mm at r 125) warns
-# (front + LEFT: 2026-11-30 the right-side pocket on this printer's disc read below -6 mm, no floor: a broken bridge)
-TOUCH_TARGETS, TOUCH_SPAN, TOUCH_STEP, TOUCH_DEG, R_P = (271.32, 181.32), 4.5, 0.5, 0.5, 125.0
+# touch check: pockets nearest the front drive point and the left side (both in the toolhead's reach; 2026-11-30 the
+# right-side pocket on this printer's disc read below -6 mm, no floor: a broken bridge); a pocket more than TOUCH_DEG
+# from the model's bearing (0.5 deg = 1.1 mm at r 125) warns.
+# 2026-12-23 (GitHub issue #2): a disc that turns freely was pushed round by the nozzle landing on a pocket's FAR wall:
+# the front pocket read "floor" for 6.5 deg and the next pocket came 4.5 deg late, twice. Now a pocket is found from its
+# two ENTRY edges only: from the disc top WALK_FROM deg before the predicted centre, steps of WALK_STEP until the nozzle
+# drops in, then BISECT halvings of that step; once from each side, never across the floor to the far wall. The middle
+# of the two edges is the pocket (pocket width, nozzle width and print tolerances cancel). A camera photo before the
+# pocket and after each side measures the disc: each side is compared with the photo before it, and a side during
+# which the disc turned more than MOVED_DEG (or shifted MOVED_MM) is not used. Depths are relative to this printer's
+# own disc-top reading (issue #2's read +0.45 mm, ours -0.45 mm).
+TOUCH_TARGETS, TOUCH_DEG, R_P = (271.32, 181.32), 0.5, 125.0
+EDGE_MM = 1.2                     # an edge: where the surface is this far below the disc top (pockets read 2.5-3.0 deep)
+WALK_FROM, WALK_TO, WALK_STEP, BISECT = 5.0, 2.5, 1.0, 3   # deg from the predicted centre; 3 halvings: 0.125 deg
+HALF_DEG = 1.67                   # pocket half-width at EDGE_MM, r 125 (this printer's disc, 2026-11-30): one-sided results
+MOVED_DEG, MOVED_MM = 0.15, 0.3
+WIDTH_TOL = 1.0                   # deg: a pocket measured this much wider or narrower than 2 x HALF_DEG is not trusted
 DEEP = -6.0   # a touch that found nothing within the probe's travel (no floor there)
 COLD_C = 45.0
 
@@ -42,48 +56,118 @@ def disc_px(p, O):
         m = O["S"] == si; U[m], _ = cam.project(p, np.c_[cc.disc_world(O["D"][m], th[si], np.array(cc.AXIS)), -O["Z"][m]], clip=False)
     return float(np.median(np.linalg.norm(U - O["U"], axis=1)))
 
-def touch_check(p, check_stop=lambda: None):
-    """probe across two pockets; -> dict(pockets=[{target, predicted, measured, off_deg, off_mm}], warn=[...])"""
-    os.environ["PROBE1"] = "1"
-    import u1io, track
-    from probe_pts import probe
-    ex = u1io.query("toolhead=extruder")["status"]["toolhead"]["extruder"]; t = u1io.query(f"{ex}=temperature,target")["status"][ex]
-    if t["temperature"] > COLD_C or t["target"] > 0:
-        return dict(skipped=f"nozzle not cold ({t['temperature']:.0f} C)", warn=[f"touch check skipped: the nozzle is {t['temperature']:.0f} C (it probes the PLA disc only below {COLD_C:.0f} C)"])
-    # where the new model puts the pockets: one picture of the disc at Z 70, toolhead parked at the back
-    u1io.gcode("G90\nG0 Z150 F900\nM400\nG0 X135 Y250 F6000\nM400\nG0 Z70 F900\nM400"); time.sleep(u1io.picture_lag())
-    u1io.snapshot(new=True); img = cv2.imdecode(np.frombuffer(u1io.snapshot(new=True), np.uint8), cv2.IMREAD_COLOR)
-    track.PAR = p; s = track.solve(img, 70.0)
-    if s.get("used", 0) < 25: return dict(skipped="disc not tracked", warn=["touch check skipped: the camera did not find the disc at Z 70"])
-    res = dict(theta=s["theta"], pockets=[], warn=[])
-    bear = np.array([b for _, b in track.pocket_bearings(s["theta"])]) % 360
+def _xy(b): return cc.AXIS[0] + R_P * np.cos(np.radians(b)), cc.AXIS[1] + R_P * np.sin(np.radians(b))
+
+def _wrap(d): return (d + 180.0) % 360.0 - 180.0
+
+class PrinterIO:
+    """the touch check's printer side (tests replace it with a simulated disc: tools/test_touch_check.py)"""
+    def __init__(self, p):
+        import u1io, track
+        from probe_pts import probe
+        self.u, self.track, self.probe, self.p = u1io, track, probe, p
+        os.environ["PROBE1"] = "1"
+    def not_cold(self):
+        u = self.u; ex = u.query("toolhead=extruder")["status"]["toolhead"]["extruder"]; t = u.query(f"{ex}=temperature,target")["status"][ex]
+        return None if t["temperature"] <= COLD_C and t["target"] <= 0 else t["temperature"]
+    def photo(self):
+        """the disc at Z 70, toolhead parked at the back (bed down first: the nozzle may be just above the disc)"""
+        u = self.u; u.gcode("G90\nG0 Z70 F900\nM400\nG0 X135 Y250 F6000\nM400"); time.sleep(u.picture_lag())
+        u.snapshot(new=True); img = cv2.imdecode(np.frombuffer(u.snapshot(new=True), np.uint8), cv2.IMREAD_COLOR)
+        self.track.PAR = self.p; s = self.track.solve(img, 70.0)
+        return s if s.get("used", 0) >= 25 else None
+    def start(self, b):
+        x, y = _xy(b); self.u.gcode(f"G0 X{x:.2f} Y{y:.2f} F6000\nM400\nG0 Z10 F900\nM400")   # over the point, bed low; then up
+    def touch(self, b):
+        try: r = self.probe(*_xy(b)); return np.nan if r is None else r[2]
+        except urllib.error.HTTPError as e:   # Klipper: "No trigger on probe after full movement": nothing to touch (a hole)
+            if "No trigger" not in e.read().decode("utf-8", "replace"): raise
+            self.u.gcode("G0 Z3 F900\nM400"); return DEEP
+    def finish(self):
+        self.u.gcode("G0 Z10 F900\nM400\nG0 Z70 F900\nM400\nG0 X135 Y250 F6000\nM400")
+
+def _edge(io, pb, d, tgt, check_stop):
+    """walk towards the pocket predicted at bearing pb from the disc top (d +1: rising bearings, -1: falling) until the
+    nozzle drops in, then bisect; -> dict(status, edge, top, deep)"""
+    B = pb - d * WALK_FROM + d * WALK_STEP * np.arange(int(round((WALK_FROM + WALK_TO) / WALK_STEP)) + 1)
+    io.start(B[0]); tops, prev, deep = [], None, False
+    def touch(b):
+        check_stop(); z = io.touch(b)
+        if np.isnan(z): z = io.touch(b)   # no PROBE result parsed: once more
+        log(f"  touch {tgt:g}: bearing {b:.2f} z {z:.2f}"); return z
+    for b in B:
+        z = touch(b)
+        if np.isnan(z): return dict(status="no probe reading")
+        deep |= z <= DEEP + 0.5
+        if not tops: tops.append(z); prev = (b, z); continue   # the first touch is the disc top (WALK_FROM deg out)
+        top = float(np.median(tops))
+        if z > top + EDGE_MM: return dict(status="started inside a pocket", top=top)
+        if z < top - EDGE_MM: break
+        tops.append(z); prev = (b, z)
+    else: return dict(status="no pocket edge", top=float(np.median(tops)))
+    top = float(np.median(tops)); lvl = top - EDGE_MM; (lo, zlo), (hi, zhi) = prev, (b, z)
+    for _ in range(BISECT):
+        m = (lo + hi) / 2; zm = touch(m)
+        if np.isnan(zm): break
+        deep |= zm <= DEEP + 0.5
+        if zm < lvl: hi, zhi = m, zm
+        else: lo, zlo = m, zm
+    # the edge where the surface crosses top - EDGE_MM, linear between the last two touches (a no-floor touch: midway)
+    f = 0.5 if zhi <= DEEP + 0.5 else min(1.0, max(0.0, (zlo - lvl) / (zlo - zhi)))
+    return dict(status="ok", edge=float(lo + f * (hi - lo)), top=top, deep=bool(deep))
+
+def touch_check(p, check_stop=lambda: None, io=None):
+    """find two pockets by touch and compare with where the new camera model puts them;
+    -> dict(pockets=[{target, predicted, measured, off_deg, off_mm, width_deg, sides}], warn=[...])"""
+    io = io or PrinterIO(p)
+    hot = io.not_cold()
+    if hot is not None:
+        return dict(skipped=f"nozzle not cold ({hot:.0f} C)", warn=[f"touch check skipped: the nozzle is {hot:.0f} C (it probes the PLA disc only below {COLD_C:.0f} C)"])
+    s = io.photo()
+    if s is None: return dict(skipped="disc not tracked", warn=["touch check skipped: the camera did not find the disc at Z 70"])
+    log(f"  photo: disc at {s['theta']:.2f} deg, centre ({s['cx']:.2f}, {s['cy']:.2f})")
+    res = dict(theta=s["theta"], pockets=[], warn=[]); import track
     for tgt in TOUCH_TARGETS:
-        pb = float(bear[int(np.argmin(np.abs((bear - tgt + 180) % 360 - 180)))])
-        B = np.arange(pb - TOUCH_SPAN, pb + TOUCH_SPAN + 1e-6, TOUCH_STEP)
-        x0, y0 = cc.AXIS[0] + R_P * np.cos(np.radians(B[0])), cc.AXIS[1] + R_P * np.sin(np.radians(B[0]))
-        u1io.gcode(f"G0 Z10 F900\nM400\nG0 X{x0:.2f} Y{y0:.2f} F6000\nM400")   # to the pocket 10 mm above the disc, then the touches
-        Z = []
-        for b in B:
-            check_stop()
-            try: r = probe(cc.AXIS[0] + R_P * np.cos(np.radians(b)), cc.AXIS[1] + R_P * np.sin(np.radians(b))); z = np.nan if r is None else r[2]
-            except urllib.error.HTTPError as e:   # Klipper: "No trigger on probe after full movement": nothing to touch (a hole)
-                if "No trigger" not in e.read().decode("utf-8", "replace"): raise
-                z = DEEP; u1io.gcode("G0 Z3 F900\nM400")
-            Z.append(z); log(f"  touch {tgt:g}: bearing {b:.2f} z {Z[-1]:.2f}")
-        Z = np.array(Z); ok = ~np.isnan(Z); Bk, Zk = B[ok], Z[ok]
-        if (Zk <= DEEP + 0.5).any(): res["warn"].append(f"the pocket near bearing {pb:.0f} has no floor (the nozzle went below {DEEP:g} mm): check the disc for a broken pocket")
-        top, floor = Zk > -1.0, Zk < -2.0
-        if not floor.any() or not top.any():
-            res["pockets"].append(dict(target=tgt, predicted=pb, measured=None)); res["warn"].append(f"no pocket found within {TOUCH_SPAN:g} deg of where the camera puts it (bearing {pb:.1f})"); continue
-        lvl = (np.median(Zk[top]) + np.median(Zk[floor])) / 2; ins = Zk < lvl; i0 = int(np.argmax(ins)); i1 = len(ins) - 1 - int(np.argmax(ins[::-1]))
-        def cross(i, j): return Bk[i] + (lvl - Zk[i]) / (Zk[j] - Zk[i]) * (Bk[j] - Bk[i])
-        if i0 == 0 or i1 == len(Bk) - 1:
-            res["pockets"].append(dict(target=tgt, predicted=pb, measured=None)); res["warn"].append(f"the pocket near bearing {pb:.1f} reaches past the probed span: it is more than {TOUCH_SPAN - 1.6:.1f} deg off"); continue
-        meas = (cross(i0 - 1, i0) + cross(i1, i1 + 1)) / 2; off = pb - meas
-        res["pockets"].append(dict(target=tgt, predicted=round(pb, 3), measured=round(float(meas), 3), off_deg=round(float(off), 3), off_mm=round(float(np.radians(off) * R_P), 2)))
-        log(f"  pocket near {tgt:g}: camera {pb:.2f}, touched {meas:.2f} -> {off:+.2f} deg ({np.radians(off) * R_P:+.2f} mm)")
+        k = min(range(track.N_POCKETS), key=lambda j: abs(_wrap(s["theta"] + 360.0 * j / track.N_POCKETS - tgt)))
+        bear = lambda st: (st["theta"] + 360.0 * k / track.N_POCKETS) % 360.0
+        pb0 = bear(s); sides = []
+        for d in (+1, -1):
+            pb = bear(s); e = _edge(io, pb, d, tgt, check_stop)
+            s2 = io.photo()
+            if s2 is None: side = dict(e, d=d, usable=False, why="no photo after it"); log("  photo: disc not found")
+            else:
+                mv, mm = _wrap(s2["theta"] - s["theta"]), float(np.hypot(s2["cx"] - s["cx"], s2["cy"] - s["cy"]))
+                log(f"  photo: disc at {s2['theta']:.2f} deg, moved {mv:+.2f} deg, centre {mm:.2f} mm")
+                side = dict(e, d=d, moved_deg=round(mv, 3), moved_mm=round(mm, 2))
+                if e["status"] != "ok": side.update(usable=False, why=e["status"])
+                elif abs(mv) > MOVED_DEG or mm > MOVED_MM: side.update(usable=False, why=f"the disc moved {mv:+.2f} deg / {mm:.2f} mm")
+                else:   # against the disc halfway between the photos (moved under MOVED_DEG)
+                    side.update(usable=True, rel=_wrap(e["edge"] - (pb + mv / 2)))
+                s = s2
+            if e.get("deep"): res["warn"].append(f"the pocket near bearing {pb0:.0f} has no floor (the nozzle went below {DEEP:g} mm): check the disc for a broken pocket")
+            sides.append(side)
+        A, Bs = sides; pk = dict(target=tgt, predicted=round(pb0, 3), measured=None, sides=sides)
+        if A["usable"] and Bs["usable"]:
+            c, w = (A["rel"] + Bs["rel"]) / 2, Bs["rel"] - A["rel"]; pk["width_deg"] = round(w, 3)
+            if abs(w - 2 * HALF_DEG) > WIDTH_TOL:
+                res["warn"].append(f"the pocket near bearing {pb0:.0f} measured {w:.1f} deg wide (usually {2 * HALF_DEG:.1f}): its touches are not reliable, not checked")
+                res["pockets"].append(pk); log(f"  pocket near {tgt:g}: width {w:.2f} deg, not used"); continue
+        elif A["usable"] or Bs["usable"]:
+            one = A if A["usable"] else Bs; c = one["rel"] + HALF_DEG * one["d"]; pk["one_side"] = True
+        else:
+            why = "; ".join(sorted({x.get("why", "") for x in sides}))
+            moved = max(abs(x.get("moved_deg", 0.0)) for x in sides)
+            if moved > MOVED_DEG: res["warn"].append(f"the disc turned {moved:.1f} deg while the nozzle touched the pocket near bearing {pb0:.0f}: it turns too freely on its base to be checked by touch (the camera checks are not affected)")
+            elif any(x.get("status") in ("started inside a pocket", "no pocket edge") for x in sides):
+                res["warn"].append(f"no pocket edge found within {WALK_FROM - HALF_DEG:.1f} deg of where the camera puts the pocket near bearing {pb0:.0f}: is the base on its pins? Reseat it and calibrate again")
+            else: res["warn"].append(f"the pocket near bearing {pb0:.0f} could not be checked ({why})")
+            res["pockets"].append(pk); log(f"  pocket near {tgt:g}: not checked ({why})"); continue
+        meas = pb0 + c; off = -c   # off: camera minus touched (as before)
+        pk.update(measured=round(meas % 360, 3), off_deg=round(off, 3), off_mm=round(float(np.radians(off) * R_P), 2)); res["pockets"].append(pk)
+        log(f"  pocket near {tgt:g}: camera {pb0:.2f}, touched {meas % 360:.2f} -> {off:+.2f} deg ({np.radians(off) * R_P:+.2f} mm)"
+            + (f", width {pk['width_deg']:.2f} deg" if "width_deg" in pk else ", one side only"))
         if abs(off) > TOUCH_DEG: res["warn"].append(f"a pocket is {abs(np.radians(off) * R_P):.1f} mm from where the camera puts it: is the base on its pins? Reseat it and calibrate again")
-    u1io.gcode("G0 Z10 F900\nM400\nG0 Z70 F900\nM400\nG0 X135 Y250 F6000\nM400")
+    io.finish()
     return res
 
 def main():
@@ -126,7 +210,7 @@ def main():
         log("## step: touch")
         # the fit is saved first: a failing touch check must not lose it
         json.dump(dict(rep, capture=out, t=time.time(), warnings=warn), open(os.path.join(out, "fit.json"), "w"), indent=1); cam.save(p, os.path.join(out, "camera.json"))
-        tc = touch_check(p, calib_capture.check_stop); rep["touch"] = tc; warn += tc["warn"]
+        tc = touch_check(p, calib_capture.check_stop); rep["touch"] = tc; warn += list(dict.fromkeys(tc["warn"]))
     rep["warnings"] = warn
     for w in warn: log(f"WARNING: {w}")
     json.dump(dict(rep, capture=out, t=time.time()), open(os.path.join(out, "fit.json"), "w"), indent=1); cam.save(p, os.path.join(out, "camera.json"))

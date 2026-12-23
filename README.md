@@ -8,7 +8,7 @@ No extra hardware: no motor, no electronics. Just the printer, two printed parts
 
 Windows 10/11, 64-bit, or Linux x86_64 (Ubuntu 22.04 or newer, Debian 12, Fedora 36 or similar).
 
-**Building the 3D model needs an NVIDIA graphics card** (CUDA; tested down to 4 GB).
+**Building the 3D model needs an NVIDIA graphics card** (CUDA; tested down to 4 GB), **or on Linux an AMD Radeon card** (ROCm).
 
 <p align="center">
   <img src="docs/media/scan_timelapse.gif" height="300" alt="The U1 camera's view during a scan, with the markers and the disc the app tracks in each photo">
@@ -104,7 +104,7 @@ the app measures the height before each scan and refuses objects that are too ta
 - **Printer:** Snapmaker U1, on the same network as the PC. Stock firmware or the extended (paxx12) firmware.
 - **Filament:** Black and white PLA for the turntable (about 245 g; other colors work, less reliably).
 - **PC for scanning:** Any Windows PC, or a Linux PC as above.
-- **PC for building the model:** An NVIDIA graphics card with CUDA (tested: RTX 3080 Ti 12 GB, RTX 3050 Mobile 4 GB). No NVIDIA card: scan on this PC, then **Export** the scan and build it on a PC that has one.
+- **PC for building the model:** An NVIDIA graphics card with CUDA (tested: RTX 3080 Ti 12 GB, RTX 3050 Mobile 4 GB), or on Linux an AMD Radeon card with ROCm (a user built a model on an RX 7900 XTX; not tested by us; your user needs to be in the `render` and `video` groups). No such card: scan on this PC, then **Export** the scan and build it on a PC that has one.
 - **Internet:** During setup only (about 150 MB, plus about 3 GB for model building).
 
 ### Stock or extended firmware
@@ -137,7 +137,7 @@ setup.bat            (or: setup.bat -Gpu no   to skip model building)
 Start it from the Start menu, the desktop shortcut, or `U1 Scan Studio.bat`.
 
 **Linux:** unpack `U1ScanStudio-<version>-linux-x86_64.tar.gz` and run the installer. It needs no root. Model
-building is added when an NVIDIA driver is found (`--gpu no` skips it).
+building is added when an NVIDIA driver or an AMD card with ROCm (`/dev/kfd`) is found (`--gpu no` skips it).
 ```
 tar -xzf U1ScanStudio-<version>-linux-x86_64.tar.gz
 cd u1-scan-studio-<version>
@@ -146,6 +146,14 @@ cd u1-scan-studio-<version>
 It installs to `~/.local/opt/u1-scan-studio`, adds *U1 Scan Studio* to the application menu and the
 `u1-scan-studio` command. From git, run `./setup.sh` in the folder instead. If setup names missing system
 libraries, install them with the `apt` or `dnf` line it prints. Uninstall: `~/.local/opt/u1-scan-studio/uninstall.sh`.
+
+## The turntable on its own
+
+The print files are also available without the app: download
+[U1ScanStudio-turntable-kit.zip](https://github.com/dlvkz/u1-scan-studio/releases/latest/download/U1ScanStudio-turntable-kit.zip)
+(a Snapmaker Orca project for the U1 and the STLs), or find them in [`app/turntable_kit`](app/turntable_kit). Print the
+disc in black and white PLA (about 5 h 15 min) and the base in white (about 1 h 40 min), with no supports. Matte filament
+works best because it reflects less light into the camera. In Setup, press *have it* at the Print step.
 
 ## First start
 
@@ -158,7 +166,7 @@ libraries, install them with the `apt` or `dnf` line it prints. Uninstall: `~/.l
 3. **Install.** The app lowers the bed. Take the PEI sheet off, put the base on the bed's two pins, and put the
    disc on top. The app then checks that the camera sees the disc.
 4. **Camera** (recommended). Every U1's camera sits a little differently in its holder, and a few tenths of a degree
-   move the disc by millimetres. The app measures yours once, about 7 min: it homes on the disc, films the empty disc
+   move the disc by millimetres. The app measures yours once, about 8 min: it homes on the disc, films the empty disc
    at several bed heights, moves the toolhead over a grid with the bed lowered, and fits the camera model to both. At
    the end the cold nozzle touches two pockets to check the result. The live view shows the overlay before and after.
    Calibrate again if the camera was knocked or replaced.
@@ -214,7 +222,7 @@ Use **Export** in a scan's page. It packs the scan, with its backgrounds, into a
 - **Camera not answering (stock firmware):** open the camera once on the printer's screen or in the Snapmaker app,
   then try again.
 - **Build button says it needs an NVIDIA graphics card:** export the scan and build it elsewhere. If the PC does
-  have an NVIDIA card, run *Repair or add model building* from the Start menu (Linux: `./setup.sh --gpu yes` in
+  have an NVIDIA card (or an AMD card on Linux), run *Repair or add model building* from the Start menu (Linux: `./setup.sh --gpu yes` in
   the program folder).
 - **Linux: snapshots instead of live video:** the app window on Linux cannot play the printer's H.264 video, so the
   Scan page shows snapshots, 2 per second. For live video, open `http://127.0.0.1:8765` in Chrome or Brave while
