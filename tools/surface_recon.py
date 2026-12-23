@@ -430,7 +430,7 @@ def main():
     fast = "--fast" in a; fstep = arg(a, "--frame-step", 3 if fast else 1)
     budget = arg(a, "--budget", 150e6)
     if data is not None and (data.get("frame_step", 1) != fstep or data.get("budget", 150e6) != budget): data = None
-    if data is None or data.get("version") != 3:
+    if data is None or data.get("version") != 4:
         t_ = time.time(); data = recon_data.prepare(root, dp, budget, frame_step=fstep); rep["prep_s"] = round(time.time() - t_)
     R = Recon(data); t0 = time.time()
     if "--init-from" in a:   # warm start: surface + colour from an earlier pass; pose corrections start at zero (baked)

@@ -226,7 +226,7 @@ def prepare(root, out, budget=150e6, seed=0, frame_step=1):
         if "_pass" in nm and not nm.endswith("_pass0"):
             ref = app_names.index(nm.split("_pass")[0] + "_pass0"); gain0[a_] = np.log(max(bright[ag == a_].mean(), 1) / max(bright[ag == ref].mean(), 1))
     sdf = (distance_transform_edt(~occ) - distance_transform_edt(occ)) * vs
-    data = dict(version=3, frame_step=frame_step, budget=budget, ks=ks, ctr=ctr, lo=lo - 6, hi=hi + 6, D=torch.from_numpy(D.astype(np.float32)), C=np.array(par["pos"]),
+    data = dict(version=4, frame_step=frame_step, budget=budget, ks=ks, ctr=ctr, lo=lo - 6, hi=hi + 6, D=torch.from_numpy(D.astype(np.float32)), C=np.array(par["pos"]),
                 M=np.array([f["M"] for f in F]), pg=np.array([f["pg"] for f in F]), ag=ag, fz=np.array([f["z"] for f in F]),
                 names=[f["path"] for f in F], pose_kind=pose_kind, app_names=app_names, app_gain0=gain0, smooth=np.array(smooth, int).reshape(-1, 2),
                 org=org, vs=vs, hull_sdf=torch.from_numpy(sdf.astype(np.float32)), guard=torch.from_numpy(guard),
