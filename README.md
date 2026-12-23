@@ -6,9 +6,10 @@ turns it, and the camera photographs the object from every side. The app then bu
 
 No extra hardware: no motor, no electronics. Just the printer, two printed parts and a PC.
 
-Windows 10/11, 64-bit, or Linux x86_64 (Ubuntu 22.04 or newer, Debian 12, Fedora 36 or similar).
+Windows 10/11, 64-bit, Linux x86_64 (Ubuntu 22.04 or newer, Debian 12, Fedora 36 or similar), or macOS on Apple Silicon.
 
-**Building the 3D model needs an NVIDIA graphics card** (CUDA; tested down to 4 GB).
+**Building the 3D model needs an NVIDIA graphics card** (CUDA; tested down to 4 GB) **or a Mac with Apple Silicon.** Without
+either, it can run on a rented graphics card in the cloud (optional).
 
 <p align="center">
   <img src="docs/media/scan_timelapse.gif" height="300" alt="The U1 camera's view during a scan, with the markers and the disc the app tracks in each photo">
@@ -48,6 +49,11 @@ building). Raw results, not edited afterwards.
 | <img src="docs/media/pot_photo.jpg" width="200"> | <img src="docs/media/pot_model.jpg" width="200"> | **Part on a thin spring:** the pot and leaves came out well, the crocheted figure on top is missing. |
 
 Shiny and very dark objects are harder too. Exposure brackets (extended firmware) help with shiny ones.
+
+**Black objects** stand in front of a black chassis, so parts of them are taken for background. *Dark object* (Auto / Yes /
+No, next to *Detail*) makes the build keep more of them; Auto turns it on when the object is black. It recovers the height,
+not a clean surface: glossy black parts still came out unusable in our tests. A matte, light coating (scanning spray,
+painter's tape) before the scan is the real fix.
 
 ## The turntable
 
@@ -91,6 +97,8 @@ was a median 0.035°, worst 0.16°.
 |---|---|
 | RTX 3080 Ti, 12 GB (desktop) | about 14.5 min |
 | RTX 3050 Mobile, 4 GB | about 22 min (the app splits each training step to fit in 4 GB) |
+| Apple M4 Pro, 20-core GPU, 48 GB (MacBook Pro) | about 11.5 min |
+| NVIDIA A10 in the cloud (Modal) | about 8 min for a 4 cm part, plus upload; about $0.19 |
 
 Scanning itself takes about 14 min at Standard. Quick and Fine trade time for detail.
 
@@ -103,8 +111,8 @@ the app measures the height before each scan and refuses objects that are too ta
 
 - **Printer:** Snapmaker U1, on the same network as the PC. Stock firmware or the extended (paxx12) firmware.
 - **Filament:** Black and white PLA for the turntable (about 245 g; other colors work, less reliably).
-- **PC for scanning:** Any Windows PC, or a Linux PC as above.
-- **PC for building the model:** An NVIDIA graphics card with CUDA (tested: RTX 3080 Ti 12 GB, RTX 3050 Mobile 4 GB). No NVIDIA card: scan on this PC, then **Export** the scan and build it on a PC that has one.
+- **PC for scanning:** Any Windows PC, a Linux PC as above, or a Mac with Apple Silicon.
+- **PC for building the model:** An NVIDIA graphics card with CUDA (tested: RTX 3080 Ti 12 GB, RTX 3050 Mobile 4 GB), or a Mac with Apple Silicon (tested: M4 Pro, 48 GB). Neither: build in the cloud, or scan on this PC, then **Export** the scan and build it on a PC that has one.
 - **Internet:** During setup only (about 150 MB, plus about 3 GB for model building).
 
 ### Stock or extended firmware
@@ -147,16 +155,31 @@ It installs to `~/.local/opt/u1-scan-studio`, adds *U1 Scan Studio* to the appli
 `u1-scan-studio` command. From git, run `./setup.sh` in the folder instead. If setup names missing system
 libraries, install them with the `apt` or `dnf` line it prints. Uninstall: `~/.local/opt/u1-scan-studio/uninstall.sh`.
 
-**macOS (Apple Silicon, from git):** install [uv](https://docs.astral.sh/uv/) (`brew install uv`), then run `./setup_mac.sh` in the
-folder. It makes `dist/U1 Scan Studio.app`, which can be moved to Applications; the git folder has to stay where it is.
-Models are built on the Mac's own GPU (Metal), slower than on an NVIDIA card. Scans, settings and logs are in
-`~/.local/share/u1-scan-studio`. Tested with a synthetic scan only, not yet with a real one.
+**macOS (Apple Silicon, macOS 14 or newer, from git):** install [uv](https://docs.astral.sh/uv/) (`brew install uv`), then
+run `./setup_mac.sh` in the folder. It makes `dist/U1 Scan Studio.app`, which can be moved to Applications; the git folder
+has to stay where it is. Models are built on the Mac's own GPU (Metal). macOS asks once whether the app may use the local
+network: allow it, or it cannot reach the printer.
 
-**Building in the cloud (optional):** *Build on > Cloud (Modal)* builds the model on a rented NVIDIA A10 at
-[modal.com](https://modal.com) instead of this computer. It needs a Modal account with a payment method and an API token,
-which the app asks for and keeps in its data folder. The scan's photos are uploaded for the build, and Modal bills your
-account by the second. Off by default. Installed by `setup_mac.sh`; elsewhere `pip install -r requirements-cloud.txt`
-in the app's Python. Not yet run against a real Modal account.
+<p align="center">
+  <img src="docs/media/screenshot_mac_scan.jpg" width="58%" alt="Scan page on a MacBook Pro while the model of a finished scan is being built">
+  <img src="docs/media/screenshot_mac_jobs.jpg" width="40%" alt="Jobs page: the running build with its step, progress bar and time left">
+</p>
+<p align="center"><sub>On a MacBook Pro: the scan is done and the model is being built; the same build on the Jobs page.</sub></p>
+
+### Building in the cloud (optional)
+
+*Build on > Cloud (Modal)* builds the model on a rented NVIDIA A10 at [modal.com](https://modal.com) instead of this
+computer. It is off by default and works on Windows, Linux and macOS.
+
+- It needs a Modal account with a payment method and an API token (Modal: *Settings > API Tokens*). The app asks for the
+  token and keeps it in its data folder, readable only by you on Linux and macOS.
+- A 4 cm part at Standard took about 8 min plus upload and cost about $0.19. The first build also sets up the environment
+  at Modal, which takes a few minutes longer.
+- The scan's photos are uploaded for the build. Modal bills your account by the second.
+- Everything the build needs is tested before the graphics card starts.
+- The trained data and the finished model are kept at Modal until the model has arrived on your computer. After an error,
+  build again with the same settings: it goes on from there instead of computing (and billing) it again. Only a build
+  stopped in the middle of the training starts over.
 
 ## First start
 
@@ -185,7 +208,10 @@ On the **Scan** page:
 3. Pick a detail level.
 4. Start.
 
-Recent scans and **My scans** show the results. **Files** has STL / OBJ / PLY, the 3MFs and the model's folder.
+While a model is built, **Jobs** shows the step, a progress bar and the time left, for cloud builds too.
+
+Recent scans and **My scans** show the results. **Delete** in a scan's page removes the whole scan with its photos; the
+**Delete** next to a model under *Versions* removes only that model. Both ask first and cannot be undone. **Files** has STL / OBJ / PLY, the 3MFs and the model's folder.
 
 **Open in Orca (N colors)** opens the model in Snapmaker Orca as a U1 project: its colors are grouped into its main
 colors (up to 4, one per head) and painted on the model, with each filament set to its group's color. The swatches on
@@ -205,15 +231,15 @@ appears in the header; it opens the release page, and × hides it until the next
 ## Moving scans between PCs
 
 Use **Export** in a scan's page. It packs the scan, with its backgrounds, into a .zip in
-`%LOCALAPPDATA%\U1 Scan Studio\exports` (Linux: `~/.local/share/u1-scan-studio/exports`). On the other PC, go to **My scans > Import scan...**, then
+`%LOCALAPPDATA%\U1 Scan Studio\exports` (Linux, macOS: `~/.local/share/u1-scan-studio/exports`). On the other PC, go to **My scans > Import scan...**, then
 **Build the 3D model**.
 
 ## Where things are
 
-| | Windows | Linux |
-|---|---|---|
-| Program | `%LOCALAPPDATA%\Programs\U1 Scan Studio` (installer) or the git folder | `~/.local/opt/u1-scan-studio` or the git folder |
-| Scans, settings, logs, your background recording | `%LOCALAPPDATA%\U1 Scan Studio` (kept when you uninstall) | `~/.local/share/u1-scan-studio` (kept unless you uninstall with `--remove-data`) |
+| | Windows | Linux | macOS |
+|---|---|---|---|
+| Program | `%LOCALAPPDATA%\Programs\U1 Scan Studio` (installer) or the git folder | `~/.local/opt/u1-scan-studio` or the git folder | the git folder |
+| Scans, settings, logs, your background recording | `%LOCALAPPDATA%\U1 Scan Studio` (kept when you uninstall) | `~/.local/share/u1-scan-studio` (kept unless you uninstall with `--remove-data`) | `~/.local/share/u1-scan-studio` |
 
 ## Troubleshooting
 
@@ -222,9 +248,13 @@ Use **Export** in a scan's page. It packs the scan, with its backgrounds, into a
 - **"the camera model does not match this printer's camera" / "the disc axis is … mm from its usual place":** run
   Setup > Camera. If the turntable is on its pins and the error stays, the base is not seated: take it off and put it
   back on both pins.
+- **The disc's axis drifts from scan to scan:** the base's notches are open to the back, so only friction keeps it from
+  sliding forward off the pins. Push it back onto both pins; tape at its front edge (clear of the disc) can hold it there.
+- **Keep the light the same** during a scan and the background recording. A lamp with a motion sensor that switches on and
+  off changes the photos the object is compared with.
 - **Camera not answering (stock firmware):** open the camera once on the printer's screen or in the Snapmaker app,
   then try again.
-- **Build button says it needs an NVIDIA graphics card:** export the scan and build it elsewhere. If the PC does
+- **Build button says it needs an NVIDIA graphics card:** export the scan and build it elsewhere, or choose *Build on > Cloud*. If the PC does
   have an NVIDIA card, run *Repair or add model building* from the Start menu (Linux: `./setup.sh --gpu yes` in
   the program folder).
 - **Linux: snapshots instead of live video:** the app window on Linux cannot play the printer's H.264 video, so the
@@ -233,7 +263,7 @@ Use **Export** in a scan's page. It packs the scan, with its backgrounds, into a
 - **Linux: the window does not open:** run `u1-scan-studio` in a terminal to see why. Usually a system library is
   missing; `./setup.sh` in the program folder names them. Symbols such as ✋ need an emoji font
   (Ubuntu: `fonts-noto-color-emoji`).
-- **Logs:** `%LOCALAPPDATA%\U1 Scan Studio\logs` (Linux: `~/.local/share/u1-scan-studio/logs`).
+- **Logs:** `%LOCALAPPDATA%\U1 Scan Studio\logs` (Linux, macOS: `~/.local/share/u1-scan-studio/logs`).
 
 ## License
 
