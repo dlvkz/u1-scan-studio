@@ -331,13 +331,19 @@ def light_on(force=False):
         except Exception: _light[0] = 0.0   # try again with the next picture
     import threading; threading.Thread(target=go, daemon=True).start()
 
+_last = [0.0]   # when the extended firmware's camera was last read
+
 def snapshot(timeout=10.0, new=False):
     """one complete, current camera JPEG (bytes) on either firmware. new=True (stock): a frame different from the last
     one returned (consecutive stock reads within ~0.2 s can be the same file: "two snapshots agree" checks need new)"""
     if AUTO_LIGHT: light_on()
     mode = camera_mode(); t0 = time.time()
     if mode == "extended":
-        b = urllib.request.urlopen(HOST + "/webcam/snapshot.jpg", timeout=timeout).read()
+        # after a pause the first picture is an old one: 1.2 s after a move it still showed the bed moving in 6 of 8 tries,
+        # the second one never did (2026-12-23)
+        for _ in range(2 if time.time() - _last[0] > 0.3 else 1):
+            b = urllib.request.urlopen(HOST + "/webcam/snapshot.jpg", timeout=timeout).read()
+        _last[0] = time.time()
         if not jpeg_ok(b): raise RuntimeError("camera returned no picture")
         return b
     if mode == "stock":

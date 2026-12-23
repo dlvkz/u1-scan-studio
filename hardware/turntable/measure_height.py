@@ -83,29 +83,38 @@ def measure(shoot, zs, cx, cy, th_xy, log=print, step_check=True):
         if c:
             # daylight through the lid lights up the back wall behind the horizon line within one step and looked like a
             # 262 mm object (2026-12-23). An object leaves the band again when the bed goes back down, light does not:
-            # compare the last clear height and this one again, both under the light of now. An object crosses every time.
-            for _ in range(3):
-                back = band(shoot(prev if step_check else zs[0])); b = band(shoot(z)); c, n2 = crossed(back, b, cols)
-                if not c: log(f"  Z {z:g}: the light changed ({n} cols), no object"); ref, n = back, n2; break
+            # compare the last clear height and this one again, both under the light of now. An object crosses every time,
+            # light at most once (while it changes). Best of three: one bad picture must not hide an object, its height
+            # keeps the toolhead away from it (2026-12-23: 106 mm measured instead of 132).
+            hits = []
+            while max(hits.count(True), hits.count(False)) < 2:
+                back = band(shoot(prev if step_check else zs[0])); b = band(shoot(z)); c, n2 = crossed(back, b, cols); hits.append(c)
+            c = hits.count(True) == 2
+            if not c: log(f"  Z {z:g}: the light changed ({n} cols), no object"); ref, n = back, n2
         log(f"  Z {z:g}: {'CROSSED' if c else 'clear'} ({n} cols)")
         if c: return z + CZ, prev + CZ
         prev = z; pb = b
     return None, zs[-1] + CZ
 
 def selftest():
-    """synthetic: light that switches between two steps is no object; an object is found, also under changing light"""
+    """synthetic: light that switches between two steps is no object; an object is found, also under changing light and
+    when one picture of the comparison is an old one"""
     hv = int(np.median(horizon()))
-    def run(top, light_from):
-        k = [0]
+    def run(top, light_from, old=0):
+        k = [0]; last = [None]
         def shoot(z):
             k[0] += 1; img = np.full((1080, 1920, 3), 60, np.uint8)
             if light_from and k[0] >= light_from: img[:, 700:1100] = 120
             if top and z + CZ < top: img[hv - 60:, 900:1000] = 200
-            return img
+            if k[0] == old: img = last[0]
+            last[0] = img; return img
         return measure(shoot, [255.0 - 10 * i for i in range(20)], 135.6, 151.7, (104.0, 31.0), log=lambda m: None)
     for light in (0, 3, 4, 5, 7):
         assert run(None, light)[0] is None, light
         lo, hi = run(150.0, light); assert lo and lo <= 150.0 <= hi, (light, lo, hi)
+    first = next(i for i in range(20) if 255.0 - 10 * i + CZ < 150.0) + 1   # the picture that first shows the object
+    for old in range(first + 1, first + 7):
+        lo, hi = run(150.0, 0, old); assert lo and lo <= 150.0 <= hi, (old, lo, hi)
     print("ok")
 
 if __name__ == "__main__":
