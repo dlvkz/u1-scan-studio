@@ -2,7 +2,8 @@
 
 3D scanning with the Snapmaker U1's built-in camera. You print a small turntable once. During a scan the nozzle
 turns it, and the camera photographs the object from every side. The app then builds a printable 3D model
-(STL / OBJ / colored PLY), or a 4 color 3MF ready for Snapmaker Orca.
+(STL / OBJ / colored PLY), or a 4 color 3MF ready for Snapmaker Orca. It can also [repair a model](#repairing-a-model),
+by itself or where you mark it.
 
 No extra hardware: no motor, no electronics. Just the printer, two printed parts and a PC.
 
@@ -30,10 +31,11 @@ and goes back to the next pocket.</sub></p>
 ## Example scans
 
 Scanned with the U1's built-in camera at **Standard** detail (about 14 min of scanning, then 15 to 23 min of model
-building). Raw results, not edited afterwards.
+building), the dragon at **Fine**. Raw results, not edited or repaired afterwards.
 
 | The object, as the U1 camera sees it | The 3D model | |
 |:---:|:---:|---|
+| <img src="docs/media/dragon_photo.jpg" width="260"> | <img src="docs/media/dragon_spin.gif" width="260"> | **Dragon figure**, 15 × 12 × 12 cm, at Fine. Scanned in 19 min, built in 15 min on a MacBook Pro (M4 Pro, 20-core GPU, 48 GB). |
 | <img src="docs/media/robot_photo.jpg" width="260"> | <img src="docs/media/robot_spin.gif" width="260"> | **Small robot figure**, 13 × 16 × 10 cm. Thin wings, a sword and a lance. Built on an RTX 3050 Mobile (4 GB) in 23 min. |
 | <img src="docs/media/figure_photo.jpg" width="260"> | <img src="docs/media/figure_spin.gif" width="260"> | **Jointed figure**, 16 cm tall. Built on an RTX 3080 Ti in 14 min. |
 | <img src="docs/media/dog_photo.jpg" width="260"> | <img src="docs/media/dog_spin.gif" width="260"> | **Plush dog with a guitar**, 16 × 17 × 11 cm. |
@@ -100,7 +102,8 @@ was a median 0.035°, worst 0.16°.
 | Apple M4 Pro, 20-core GPU, 48 GB (MacBook Pro) | about 11.5 min |
 | NVIDIA A10 in the cloud (Modal) | about 8 min for a 4 cm part, plus upload; about $0.19 |
 
-Scanning itself takes about 14 min at Standard. Quick and Fine trade time for detail.
+Scanning itself takes about 14 min at Standard. Quick and Fine trade time for detail: a 12 cm tall figure at Fine took 19 min
+to scan and 15 min to build on the M4 Pro.
 
 ### Object size
 
@@ -222,12 +225,23 @@ While a model is built, **Jobs** shows the step, a progress bar and the time lef
 
 Recent scans and **My scans** show the results. **Delete** in a scan's page removes the whole scan with its photos; the
 **Delete** next to a model under *Versions* removes only that model. Both ask first and cannot be undone. **Files** has STL / OBJ / PLY, the 3MFs and the model's folder.
-**Repair** above the model mends places no photo could see (between the legs, under the belly), where the build has to guess:
-thin walls near the plate are removed, hollows filled. What the camera saw stays as it is. With **Paint** you mark a place yourself:
-drag on the model to paint, beside it to turn the view; only there thin bits are removed, small gaps and hollows closed and
-the surface smoothed. The result is a model of its own (files and Orca use it from then on); the one before stays in the model menu, and comes back
-when you delete the repaired one. **STL for CAD** under *Files* is a small closed copy (at most 8,000 triangles, small holes closed, no colors) that CAD programs can turn
+**STL for CAD** under *Files* is a small closed copy (at most 8,000 triangles, small holes closed, no colors) that CAD programs can turn
 into a solid, for example to cut a hole or add a holder.
+
+### Repairing a model
+
+No photo shows an object from below, so between the legs or under the belly the build has to guess and can leave thin
+walls or hollows. The app repairs them in two ways, both above the model in the scan's page:
+
+- **Automatically: Repair.** It finds the places near the plate that no photo could see, removes thin walls and fills
+  hollows. What the camera saw stays as it is.
+- **By hand: Paint.** Drag on the 3D model to mark a place, drag beside it to turn the view. Only there, thin bits are
+  removed, small gaps and hollows closed, and the surface smoothed.
+
+The result is a model of its own, and the files and Orca use it from then on. The one before stays in the model menu and
+comes back when you delete the repaired one.
+
+### Opening it in Snapmaker Orca
 
 **Open in Orca (N colors)** opens the model in Snapmaker Orca as a U1 project: its colors are grouped into its main
 colors (up to 4, one per head) and painted on the model, with each filament set to its group's color. The swatches on
