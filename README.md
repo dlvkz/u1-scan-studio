@@ -6,9 +6,10 @@ turns it, and the camera photographs the object from every side. The app then bu
 
 No extra hardware: no motor, no electronics. Just the printer, two printed parts and a PC.
 
-Windows 10/11, 64-bit, or Linux x86_64 (Ubuntu 22.04 or newer, Debian 12, Fedora 36 or similar).
+Windows 10/11, 64-bit, Linux x86_64 (Ubuntu 22.04 or newer, Debian 12, Fedora 36 or similar), or macOS on Apple Silicon (from git).
 
-**Building the 3D model needs an NVIDIA graphics card** (CUDA; tested down to 4 GB), **or on Linux an AMD Radeon card** (ROCm).
+**Building the 3D model needs one of these:** an NVIDIA graphics card (CUDA; tested down to 4 GB), an AMD Radeon card
+(ROCm, Linux only), or a Mac with Apple Silicon.
 
 <p align="center">
   <img src="docs/media/scan_timelapse.gif" height="300" alt="The U1 camera's view during a scan, with the markers and the disc the app tracks in each photo">
@@ -91,6 +92,7 @@ was a median 0.035°, worst 0.16°.
 |---|---|
 | RTX 3080 Ti, 12 GB (desktop) | about 14.5 min |
 | RTX 3050 Mobile, 4 GB | about 22 min (the app splits each training step to fit in 4 GB) |
+| Apple M4 Pro, 20-core GPU, 48 GB (MacBook Pro) | about 11.5 min (measured by the contributor of the Mac version) |
 
 Scanning itself takes about 14 min at Standard. Quick and Fine trade time for detail.
 
@@ -103,8 +105,8 @@ the app measures the height before each scan and refuses objects that are too ta
 
 - **Printer:** Snapmaker U1, on the same network as the PC. Stock firmware or the extended (paxx12) firmware.
 - **Filament:** Black and white PLA for the turntable (about 245 g; other colors work, less reliably).
-- **PC for scanning:** Any Windows PC, or a Linux PC as above.
-- **PC for building the model:** An NVIDIA graphics card with CUDA (tested: RTX 3080 Ti 12 GB, RTX 3050 Mobile 4 GB), or on Linux an AMD Radeon card with ROCm (a user built a model on an RX 7900 XTX; not tested by us; your user needs to be in the `render` and `video` groups). No such card: scan on this PC, then **Export** the scan and build it on a PC that has one.
+- **PC for scanning:** Any Windows PC, a Linux PC as above, or a Mac with Apple Silicon.
+- **PC for building the model:** An NVIDIA graphics card with CUDA (tested: RTX 3080 Ti 12 GB, RTX 3050 Mobile 4 GB), or on Linux an AMD Radeon card with ROCm (a user built a model on an RX 7900 XTX; your user needs to be in the `render` and `video` groups), or a Mac with Apple Silicon (tested by its contributor on an M4 Pro, 48 GB). None of these: scan on this PC, then **Export** the scan and build it on a PC that has one.
 - **Internet:** During setup only (about 150 MB, plus about 3 GB for model building).
 
 ### Stock or extended firmware
@@ -147,9 +149,15 @@ It installs to `~/.local/opt/u1-scan-studio`, adds *U1 Scan Studio* to the appli
 `u1-scan-studio` command. From git, run `./setup.sh` in the folder instead. If setup names missing system
 libraries, install them with the `apt` or `dnf` line it prints. Uninstall: `~/.local/opt/u1-scan-studio/uninstall.sh`.
 
+**macOS (Apple Silicon, macOS 14 or newer, from git):** install [uv](https://docs.astral.sh/uv/) (`brew install uv`), then
+run `./setup_mac.sh` in the folder. It makes `dist/U1 Scan Studio.app`, which can be moved to Applications; the git folder
+has to stay where it is. Models are built on the Mac's own GPU (Metal). macOS asks once whether the app may use the local
+network: allow it, or it cannot reach the printer. The Mac version was contributed by nightmare-rg.
+
 ## The turntable on its own
 
-The print files are also available without the app: download
+The print files are also available without the app: get them on
+[Snapmaker Space](https://space.snapmaker.com/en/model/63600-3d-scanning-turntable-for-the-u1-u1-scan-studio), download
 [U1ScanStudio-turntable-kit.zip](https://github.com/dlvkz/u1-scan-studio/releases/latest/download/U1ScanStudio-turntable-kit.zip)
 (a Snapmaker Orca project for the U1 and the STLs), or find them in [`app/turntable_kit`](app/turntable_kit). Print the
 disc in black and white PLA (about 5 h 15 min) and the base in white (about 1 h 40 min), with no supports. Matte filament
@@ -182,7 +190,14 @@ On the **Scan** page:
 3. Pick a detail level.
 4. Start.
 
+While a model is built, **Jobs** and the scan's card in **My scans** show the step, a progress bar and the time left.
+
 Recent scans and **My scans** show the results. **Files** has STL / OBJ / PLY, the 3MFs and the model's folder.
+**STL for CAD** under *Files* is a small closed copy (at most 8,000 triangles, small holes closed, no colors) that CAD
+programs can turn into a solid, for example to cut a hole or add a holder.
+
+**Delete** in a scan's page removes the whole scan with its photos; the **Delete** next to a model under *Versions*
+removes only that model. Both ask first and cannot be undone.
 
 **Open in Orca (N colors)** opens the model in Snapmaker Orca as a U1 project: its colors are grouped into its main
 colors (up to 4, one per head) and painted on the model, with each filament set to its group's color. The swatches on
@@ -193,24 +208,39 @@ as 3MF files too.
 
 *The jointed figure opened with **Open in Orca (4 colors)** and sliced: white, light grey, grey and the blue head.*
 
+### Repairing a model
+
+No photo shows an object from below, so between the legs or under the belly the build has to guess and can leave thin
+walls or hollows. The app repairs them in two ways, both above the model in the scan's page:
+
+- **Automatically: Repair**, also at the end of every build. It finds the places near the plate that no photo could see,
+  removes thin walls and fills hollows. What the camera saw stays as it is.
+- **By hand: Paint.** Drag on the 3D model to mark a place, drag beside it to turn the view. Only there, thin bits are
+  removed, small gaps and hollows closed, and the surface smoothed.
+
+The result is a model of its own, and the files and Orca use it from then on. The one before stays in the model menu and
+comes back when you delete the repaired one.
+
 **Safety:** the app homes and moves the printer. Keep the bed centre empty when it asks you to, and keep hands
 out of the printer while it moves. **E-STOP** (top right) stops the printer at once.
 
 **Updates:** once a day the app asks GitHub for the latest release. When there is a newer one, a small **Update** chip
-appears in the header; it opens the release page, and × hides it until the next version.
+appears in the header, and × hides it until the next version. Click it to install the update: the app downloads it,
+checks it against the release, closes, installs it and opens again; your scans and settings are kept (from 1.2.0 on,
+in the Windows and Linux installs; the Mac app and git folders open the release page instead).
 
 ## Moving scans between PCs
 
 Use **Export** in a scan's page. It packs the scan, with its backgrounds, into a .zip in
-`%LOCALAPPDATA%\U1 Scan Studio\exports` (Linux: `~/.local/share/u1-scan-studio/exports`). On the other PC, go to **My scans > Import scan...**, then
+`%LOCALAPPDATA%\U1 Scan Studio\exports` (Linux, macOS: `~/.local/share/u1-scan-studio/exports`). On the other PC, go to **My scans > Import scan...**, then
 **Build the 3D model**.
 
 ## Where things are
 
-| | Windows | Linux |
-|---|---|---|
-| Program | `%LOCALAPPDATA%\Programs\U1 Scan Studio` (installer) or the git folder | `~/.local/opt/u1-scan-studio` or the git folder |
-| Scans, settings, logs, your background recording | `%LOCALAPPDATA%\U1 Scan Studio` (kept when you uninstall) | `~/.local/share/u1-scan-studio` (kept unless you uninstall with `--remove-data`) |
+| | Windows | Linux | macOS |
+|---|---|---|---|
+| Program | `%LOCALAPPDATA%\Programs\U1 Scan Studio` (installer) or the git folder | `~/.local/opt/u1-scan-studio` or the git folder | the git folder |
+| Scans, settings, logs, your background recording | `%LOCALAPPDATA%\U1 Scan Studio` (kept when you uninstall) | `~/.local/share/u1-scan-studio` (kept unless you uninstall with `--remove-data`) | `~/.local/share/u1-scan-studio` |
 
 ## Troubleshooting
 
@@ -219,6 +249,10 @@ Use **Export** in a scan's page. It packs the scan, with its backgrounds, into a
 - **"the camera model does not match this printer's camera" / "the disc axis is … mm from its usual place":** run
   Setup > Camera. If the turntable is on its pins and the error stays, the base is not seated: take it off and put it
   back on both pins.
+- **The disc's axis drifts from scan to scan:** the base's notches are open to the back, so only friction keeps it from
+  sliding forward off the pins. Push it back onto both pins; tape at its front edge (clear of the disc) can hold it there.
+- **Keep the light the same** during a scan and the background recording. A lamp with a motion sensor that switches on and
+  off changes the photos the object is compared with.
 - **Camera not answering (stock firmware):** open the camera once on the printer's screen or in the Snapmaker app,
   then try again.
 - **Build button says it needs an NVIDIA graphics card:** export the scan and build it elsewhere. If the PC does
@@ -226,11 +260,13 @@ Use **Export** in a scan's page. It packs the scan, with its backgrounds, into a
   the program folder).
 - **Linux: snapshots instead of live video:** the app window on Linux cannot play the printer's H.264 video, so the
   Scan page shows snapshots, 2 per second. For live video, open `http://127.0.0.1:8765` in Chrome or Brave while
-  the app runs.
+  the app runs (if another program uses port 8765, the app takes the next free one: 8766, ...; `desktop.log` names it).
+- **The window shows `{"detail":"Not Found"}` or another program's page (1.1.1 and older):** another program on the
+  PC uses port 8765. From 1.2.0 the app takes the next free port by itself.
 - **Linux: the window does not open:** run `u1-scan-studio` in a terminal to see why. Usually a system library is
   missing; `./setup.sh` in the program folder names them. Symbols such as ✋ need an emoji font
   (Ubuntu: `fonts-noto-color-emoji`).
-- **Logs:** `%LOCALAPPDATA%\U1 Scan Studio\logs` (Linux: `~/.local/share/u1-scan-studio/logs`).
+- **Logs:** `%LOCALAPPDATA%\U1 Scan Studio\logs` (Linux, macOS: `~/.local/share/u1-scan-studio/logs`).
 
 ## License
 
@@ -238,6 +274,8 @@ GPL-3.0 (see [LICENSE](LICENSE)). The app uses pymeshlab and, on Linux, PyQt6, b
 
 ## Credits
 
+- nightmare-rg: the macOS version, model repair, STL for CAD, deleting scans, job progress, and model-building
+  and scanning improvements ([#3](https://github.com/dlvkz/u1-scan-studio/pull/3)).
 - [NeuS](https://lingjie0206.github.io/papers/NeuS/) (Wang et al., 2021): the idea behind the surface reconstruction;
   the implementation here is written for this project.
 - [OpenCV](https://opencv.org/) (ArUco markers, camera model), [PyTorch](https://pytorch.org/),

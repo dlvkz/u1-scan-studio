@@ -137,6 +137,7 @@
             <a class="ddopt" data-fmt="stl" download>STL</a>
             <a class="ddopt" data-fmt="obj" download>OBJ</a>
             <a class="ddopt" data-fmt="ply" download>PLY (color)</a>
+            <a class="ddopt" data-fmt="cad" id="cadBtn" download title="A small closed STL for CAD programs: at most 8,000 triangles, small holes closed, no colors">STL for CAD</a>
             <a class="ddopt" data-fmt="3mf" data-k="4" download title="Snapmaker Orca project for the U1, painted in the model's main colors">3MF (<span class="nCol">colors</span>)</a>
             <a class="ddopt" data-fmt="3mf" data-k="1" download title="Snapmaker Orca project for the U1, one filament">3MF (1 color)</a>
           </div></span>
@@ -145,15 +146,24 @@
       </span>
       <button id="openBtn" title="Open the model's folder">Show folder</button>
       <button id="expBtn" title="Pack this scan into a .zip to build it on another PC (one with an NVIDIA graphics card, or AMD on Linux)">Export</button>
+      <button id="delBtn" title="Delete this scan with its photos and models">Delete</button>
       <label class="inl">Detail <select id="procDetail"><option value="quick">Quick</option><option value="standard" selected>Standard</option><option value="fine">Fine</option></select></label>
       <button id="procBtn" class="primary">Build the 3-D model</button>
     </div>
+    <div id="dRun"></div>
     <div class="detail-grid">
       <div class="card viewer-card">
         <div class="viewer-bar">
           <select id="meshSel" title="model version"></select>
           <label class="check"><input type="checkbox" id="shade"> shaded</label>
           <span id="meshInfo" class="dim mono"></span>
+          <span class="spacer"></span>
+          <span id="repTools">
+            <span id="paintTools" class="hidden"><label class="inl">Brush <input type="range" id="brush" min="1" max="15" step="0.5" value="4"><span id="brushMm" class="mono"></span></label>
+              <button id="paintUndo" class="small">Undo</button><button id="paintClear" class="small">Clear</button></span>
+            <button id="paintBtn" class="small" aria-pressed="false" title="Paint the places to repair on the model. Drag beside the model to turn it.">Paint</button>
+            <button id="repBtn" class="small" title="Automatic: removes thin walls and fills hollows that no photo could see, under the object. With painted places: repairs only there. The model before the repair is kept.">Repair</button>
+          </span>
         </div>
         <div id="viewer3d"><div class="video-msg" id="viewerMsg">choose a mesh</div></div>
       </div>

@@ -69,6 +69,12 @@ main { height: calc(100% - 48px); }
 .scan-card:hover { border-color: var(--accent); }
 .scan-card .thumb { aspect-ratio: 16/9; background: #000 center/cover no-repeat; }
 .scan-card .meta { padding: 8px 10px; }
+/* the build bar sits over the bottom of the picture: the card keeps its height, so the row does not grow (2026-12-24) */
+.scan-card .thumb { position: relative; }
+.scan-card .cardrun { position: absolute; left: 0; right: 0; bottom: 0; padding: 0 8px; background: rgba(12, 11, 10, .82); }
+.scan-card .cardrun:empty { display: none; }
+.scan-card .cardrun .bar { height: 6px; margin: 6px 0 3px; }
+.scan-card .cardrun .runmeta { margin: 0 0 5px; font-size: 12px; }
 .scan-card .meta b { display: block; }
 .detail-head { display: flex; align-items: center; gap: 12px; margin-bottom: 12px; }
 .detail-head h2 { margin: 0; font-size: 18px; }
@@ -78,6 +84,11 @@ main { height: calc(100% - 48px); }
 .viewer-card { grid-row: span 2; display: flex; flex-direction: column; }
 .viewer-bar { display: flex; gap: 10px; align-items: center; margin-bottom: 8px; }
 .viewer-bar h3 { margin: 0; }
+.viewer-bar { flex-wrap: wrap; }
+#repTools, #paintTools:not(.hidden) { display: inline-flex; gap: 8px; align-items: center; }
+#brush { width: 90px; } #brushMm { min-width: 5ch; }
+#paintBtn[aria-pressed="true"] { border-color: #ff2fd0; color: #ff8fe6; }
+#viewer3d.painting { cursor: crosshair; touch-action: none; }
 #viewer3d { position: relative; flex: 1; min-height: 420px; background: #0e0c0a; border-radius: 3px; overflow: hidden; }
 #viewer3d canvas { display: block; }
 .tbl { width: 100%; border-collapse: collapse; font-size: 12.5px; }

@@ -11,7 +11,7 @@ tilt and the station registration, plus a learned per-station pose correction (s
   - curvature loss (mean |Laplacian of the SDF|) against lumps on untextured areas
   - lighting-aware colour: the colour net also sees the normal and view direction in the CHASSIS frame (the chamber
     light is fixed to the chassis while the object turns), so shading is not baked into the shape
-  - held-out frames (every 10th) give an honest PSNR; mesh colours are projected from the photos (visibility-tested)
+  - held-out image tiles (3 %, spread over all photos) give the PSNR; every photo is trained on (2026-12-24, PR #3); mesh colours are projected from the photos (visibility-tested)
 options: --iters 30000 --rays 1024 (2048 overflows 12 GB with the pixel data -> 10x slower) --curv 5e-4 --res 0.25 --out neus2
          --steps prep,train,eval,extract,texture,render  --budget 150e6 (pixels kept; video frames are subsampled)
 Data (recon_data.py): station sweeps (snapshots, or video with exposure passes) and push videos (per-frame poses).
@@ -19,10 +19,10 @@ outputs (<root>/<out>/): mesh.ply (photo colours), mesh_net.ply (network colours
 views.png, log.txt"""
 import os, sys, json, time, math
 import numpy as np, cv2, torch, torch.nn as nn, torch.nn.functional as F
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import cam
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import cam, gpu
 from neus_recon import ray_box, neus_alpha, weights_from_alpha, skew_exp, par
 import recon_data
-torch.backends.cuda.matmul.allow_tf32 = True; dev = "cuda"
+torch.backends.cuda.matmul.allow_tf32 = True; dev = gpu.DEV
 import torch._dynamo; torch._dynamo.config.cache_size_limit = 64
 SC = 50.0  # mm per normalised unit
 # U1_POSE_FROM=200: free the per-station pose corrections from that iteration (default: after 2000 / iters//4). Early
@@ -35,14 +35,73 @@ TOOLS = os.path.dirname(os.path.abspath(__file__))
 def arg(a, k, d): return type(d)(a[a.index(k) + 1]) if k in a else d
 
 # ---------------------------------------------------------------- model
+# Apple GPU: the hash grid as one Metal kernel per direction. The PyTorch operations in HashGrid.forward cost ~90 % of a step there
+# (hundreds of MB of indices and weights per call); same numbers, inactive levels are skipped (their output is 0 anyway).
+METAL = """
+#include <metal_stdlib>
+using namespace metal;
+struct Cell { float3 w; uint3 c; };
+inline Cell cell(float3 x, int r) { float3 p = x * float(r), f = floor(p); return { p - f, uint3(f) }; }
+inline uint slot(uint3 c, int2 m, uint T) {
+    if (m.y) { uint r = m.x + 2; return min((c.x * r + c.y) * r + c.z, T - 1); }
+    return (c.x ^ (c.y * 2654435761u) ^ (c.z * 805459861u)) & (T - 1);   // T: a power of two
+}
+kernel void fwd(device float* out, device const float* x, device const float2* emb, device const int2* meta,
+                constant int& L, constant int& n, constant int& T, uint i [[thread_position_in_grid]]) {
+    float3 p(x[3 * i], x[3 * i + 1], x[3 * i + 2]);
+    for (int l = 0; l < L; l++) {
+        float2 s = 0;
+        if (l < n) {
+            Cell q = cell(p, meta[l].x);
+            for (uint k = 0; k < 8; k++) {
+                uint3 o(k >> 2 & 1, k >> 1 & 1, k & 1); float3 w = select(1 - q.w, q.w, o == 1);
+                s += emb[l * T + slot(q.c + o, meta[l], T)] * (w.x * w.y * w.z);
+            }
+        }
+        out[2 * (i * L + l)] = s.x; out[2 * (i * L + l) + 1] = s.y;
+    }
+}
+kernel void bwd(device atomic_float* ge, device float* gx, device const float* x, device const float2* emb, device const int2* meta,
+                device const float* g, constant int& L, constant int& n, constant int& T, uint i [[thread_position_in_grid]]) {
+    float3 p(x[3 * i], x[3 * i + 1], x[3 * i + 2]), d = 0;
+    for (int l = 0; l < n; l++) {
+        Cell q = cell(p, meta[l].x); float2 v(g[2 * (i * L + l)], g[2 * (i * L + l) + 1]); float3 dl = 0;
+        for (uint k = 0; k < 8; k++) {
+            uint3 o(k >> 2 & 1, k >> 1 & 1, k & 1); float3 w = select(1 - q.w, q.w, o == 1), sg = select(float3(-1), float3(1), o == 1);
+            uint h = l * T + slot(q.c + o, meta[l], T); float2 a = v * (w.x * w.y * w.z);
+            atomic_fetch_add_explicit(ge + 2 * h, a.x, memory_order_relaxed); atomic_fetch_add_explicit(ge + 2 * h + 1, a.y, memory_order_relaxed);
+            dl += dot(emb[h], v) * sg * float3(w.y * w.z, w.x * w.z, w.x * w.y);
+        }
+        d += dl * float(meta[l].x);
+    }
+    gx[3 * i] = d.x; gx[3 * i + 1] = d.y; gx[3 * i + 2] = d.z;
+}
+"""
+class MetalGrid(torch.autograd.Function):
+    lib = None
+    @staticmethod
+    def forward(ctx, x, emb, meta, n):
+        if MetalGrid.lib is None: MetalGrid.lib = torch.mps.compile_shader(METAL)
+        L, T, _ = emb.shape; x = x.contiguous(); out = x.new_empty(len(x), L * 2)
+        if len(x): MetalGrid.lib.fwd(out, x, emb, meta, L, n, T, threads=len(x))
+        ctx.save_for_backward(x, emb, meta); ctx.n = n; return out
+    @staticmethod
+    @torch.autograd.function.once_differentiable
+    def backward(ctx, g):
+        x, emb, meta = ctx.saved_tensors; L, T, _ = emb.shape; ge = torch.zeros_like(emb); gx = torch.empty_like(x)
+        if len(x): MetalGrid.lib.bwd(ge, gx, x, emb, meta, g.contiguous(), L, ctx.n, T, threads=len(x))
+        return gx, ge, None, None
+
 class HashGrid(nn.Module):
     def __init__(s, L=16, Fd=2, T=2 ** 19, base=16, finest=640):
         super().__init__(); b = math.exp(math.log(finest / base) / (L - 1)); s.res = [int(base * b ** l) for l in range(L)]; s.T = T; s.L = L
         s.emb = nn.Parameter(torch.empty(L, T, Fd).uniform_(-1e-4, 1e-4))
         s.register_buffer("off", torch.tensor([[i >> 2 & 1, i >> 1 & 1, i & 1] for i in range(8)]))
-        s.register_buffer("lmask", torch.ones(L)); s.out_dim = L * Fd; s.Fd = Fd
-    def set_active(s, n): s.lmask.copy_((torch.arange(s.L, device=s.lmask.device) < n).float())
+        s.register_buffer("lmask", torch.ones(L)); s.n = L; s.out_dim = L * Fd; s.Fd = Fd
+        s.register_buffer("meta", torch.tensor([[r, (r + 2) ** 3 <= T] for r in s.res], dtype=torch.int32), persistent=False)
+    def set_active(s, n): s.lmask.copy_((torch.arange(s.L, device=s.lmask.device) < n).float()); s.n = n
     def forward(s, x):
+        if dev == "mps": return MetalGrid.apply(x, s.emb, s.meta, s.n)
         out = []
         for l, r in enumerate(s.res):
             p = x * r; p0 = torch.floor(p); w = p - p0; c = p0.long()[:, None, :] + s.off
@@ -88,7 +147,7 @@ class Recon:
         s.Mr = M[:, :, :3]; s.Mt = (M[:, :, 3] - s.ctr) / SC; s.C = torch.tensor(data["C"], dtype=torch.float32, device=dev)
         s.fpg = torch.tensor(data["pg"], device=dev).long(); s.fag = torch.tensor(data["ag"], device=dev).long(); s.D = data["D"].to(dev)
         # 2026-11-23: without triton (or U1_NO_COMPILE=1) eager PyTorch: same result, ~6x slower
-        import importlib.util; comp = importlib.util.find_spec("triton") is not None and not os.environ.get("U1_NO_COMPILE")
+        import importlib.util; comp = dev == "cuda" and importlib.util.find_spec("triton") is not None and not os.environ.get("U1_NO_COMPILE")
         s.fnet = torch.compile(s.net) if comp else s.net; s.fcol = torch.compile(s.col) if comp else s.col; s.eps = 1.0 / SC
     def cell(s, n):  # finest active cell size (normalised units)
         return float((s.hi - s.lo).max()) / s.net.enc.res[n - 1]
@@ -150,7 +209,7 @@ TRAIN_GPU_GB = float(os.environ.get("U1_TRAIN_GPU_GB", "3.0"))
 def pixels_home(n, bpp):
     if os.environ.get("U1_GPU_PIXELS"): return dev if n <= float(os.environ["U1_GPU_PIXELS"]) else "cpu"
     if n > GPU_PIXELS: return "cpu"
-    free, total = torch.cuda.mem_get_info()
+    free, total = gpu.mem_info()
     need = n * bpp / 2**30; fits = need <= free / 2**30 - TRAIN_GPU_GB
     print(f"pixel tables {need:.2f} GB; GPU free {free / 2**30:.2f} of {total / 2**30:.2f} GB, training needs ~{TRAIN_GPU_GB:g} GB "
           f"-> {'GPU' if fits else 'CPU RAM (this card is too small to hold them)'}", flush=True)
@@ -161,7 +220,7 @@ class Pixels:
         n = len(data["f"])
         bpp = 8 + 8 + sum(data[k].element_size() * (data[k][0].numel() if data[k].dim() > 1 else 1) for k in ("u", "v", "rgb", "bg", "lab", "flag"))   # f as long + the train/held-out index
         s.home = pixels_home(n, bpp)
-        put = (lambda x: x.to(dev)) if s.home == dev else (lambda x: x.contiguous().pin_memory())
+        put = (lambda x: x.to(dev)) if s.home == dev else (lambda x: gpu.pin(x.contiguous()))
         s.f, s.u, s.v = put(data["f"].long()), put(data["u"]), put(data["v"])
         s.rgb, s.bg, s.lab, s.flag = put(data["rgb"]), put(data["bg"]), put(data["lab"].clone()), put(data["flag"])
         with torch.no_grad():  # object label only where the carved hull is also hit (silhouettes spill onto the plate)
@@ -171,12 +230,14 @@ class Pixels:
                 for _ in range(150):
                     sd = hull_sdf_at(R, o + d * t[:, None])[:, 0]; hit |= (sd < 0.002) & (t < far); t = t + sd.clamp_min(0.004) * 0.9
                 lb = s.lab[sl].to(dev); lb[(lb == 1) & ~hit] = 255; s.lab[sl] = lb.to(s.home)
-        fz = torch.tensor(np.asarray(data["fz"]), dtype=torch.float32)
-        hold_f = (torch.floor(fz + 1e-3) % 10 == 5).to(s.home)  # held out: bed-Z bands 5..6, 15..16, ... (video neighbours are near-duplicates)
-        if hold_f.all() or not hold_f.any():   # step sweeps on a 10 mm grid ending in 5 (2026-11-17 plush): every 5th height
-            zs = np.unique(np.round(np.asarray(data["fz"]), 2)); rank = {z: i for i, z in enumerate(zs)}
-            hold_f = torch.tensor([rank[round(float(z), 2)] % 5 == 2 for z in np.asarray(data["fz"])]).to(s.home)
-        hold = hold_f[s.f]; s.tr = torch.nonzero(~hold)[:, 0]; s.ho = torch.nonzero(hold)[:, 0]
+        # held out: 1 in 32 tiles of 32 x 32 px, the same tile in all exposures of a view. Whole heights were held out before:
+        # 14-33 % of the photos never trained the surface, in a Quick scan of a small object the only view from above
+        view = (torch.as_tensor(np.asarray(data["pg"])).long() * 1009 + torch.as_tensor(np.asarray(data["fz"])).round().long() * 9176).to(s.home)
+        hold = torch.empty(n, dtype=torch.bool)
+        for i in range(0, n, 1 << 22):
+            sl = slice(i, i + (1 << 22)); h = view[s.f[sl]] + (s.u[sl].long() >> 5) * 73856093 + (s.v[sl].long() >> 5) * 19349663
+            hold[sl] = (((h ^ (h >> 13)) * 1274126177 >> 7) % 32 == 0).cpu()
+        hold = hold.to(s.home); s.tr = torch.nonzero(~hold)[:, 0]; s.ho = torch.nonzero(hold)[:, 0]
         print(f"pixels: {n} on {s.home}, train {len(s.tr)}, held out {len(s.ho)}", flush=True)
     def batch(s, j):
         j = j.to(s.home); g = lambda x: x[j].to(dev, non_blocking=True)
@@ -253,25 +314,25 @@ def _train(R, data, od, iters, nray, wcurv, log, PX):
                 l_pose = l_pose + 1e-2 * ((R.lg - R.lg0) ** 2).sum()
                 (1.0 * l_free + l_pose).backward()
                 opt.step(); break
-            except torch.OutOfMemoryError:
-                if SPLIT[0] >= 32: raise
+            except RuntimeError as e:
+                if not gpu.is_oom(e) or SPLIT[0] >= 32: raise
                 opt.zero_grad(set_to_none=True); SPLIT[0] *= 2
                 c = acc = g = lap = inside = o = d = ai = Rf = dw = res = l_ray = rgb = None   # free the failed part's tensors
-                torch.cuda.empty_cache()
+                gpu.empty_cache()
                 msg = f"GPU memory full at iteration {it}: each step now in {SPLIT[0]} parts ({nray // SPLIT[0]} rays each; same result, slower)"
                 print(msg, flush=True); log.write(msg + "\n"); log.flush()
         if it % LOG_EVERY == 0:
             psnr = -10 * torch.log10(((rgb - gt) ** 2).mean()).item()
             msg = (f"it {it} {time.time() - t0:.0f}s psnr {psnr:.2f} mask {l_mask.item():.3f} eik {l_eik.item():.4f} curv {l_curv.item():.2f} "
                    f"lev {nlev} eps {SC * R.eps:.2f}mm s {torch.exp(R.var * 10).item():.0f} pose {np.degrees(R.pw.norm(dim=-1).max().item()):.2f}deg {SC * R.pt.norm(dim=-1).max().item():.2f}mm"
-                   f" gpu {torch.cuda.max_memory_allocated() / 2**30:.2f}GB" + (f" split {SPLIT[0]}" if SPLIT[0] > 1 else ""))
+                   f" gpu {gpu.used() / 2**30:.2f}GB" + (f" split {SPLIT[0]}" if SPLIT[0] > 1 else ""))
             print(msg, flush=True); log.write(msg + "\n"); log.flush()
         if it % 5000 == 0 and it > 0: torch.save(ckpt(R), os.path.join(od, "model.pt"))
     torch.save(ckpt(R), os.path.join(od, "model.pt"))
 
 @torch.no_grad()
 def evaluate(R, data, nray=1024, n=32768):
-    """PSNR on the held-out frames (bed-Z bands), object pixels only (not blown out), so the plate does not inflate it."""
+    """PSNR on the held-out tiles, object pixels only (not blown out), so the plate does not inflate it."""
     PX = pixels(R, data); R.net.enc.set_active(R.net.enc.L); R.eps = 0.2 / SC
     ok = (PX.lab[PX.ho] == 1) & ((PX.flag[PX.ho] & 1) == 0); hob = PX.ho[ok]
     if len(hob) == 0: return float("nan")
@@ -361,7 +422,7 @@ def main():
     fast = "--fast" in a; fstep = arg(a, "--frame-step", 3 if fast else 1)
     budget = arg(a, "--budget", 150e6)
     if data is not None and (data.get("frame_step", 1) != fstep or data.get("budget", 150e6) != budget): data = None
-    if data is None or data.get("version") != 3:
+    if data is None or data.get("version") != 4:
         t_ = time.time(); data = recon_data.prepare(root, dp, budget, frame_step=fstep); rep["prep_s"] = round(time.time() - t_)
     R = Recon(data); t0 = time.time()
     if "--init-from" in a:   # warm start: surface + colour from an earlier pass; pose corrections start at zero (baked)

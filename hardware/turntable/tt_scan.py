@@ -70,6 +70,7 @@ CAPTURE = {"quick":    dict(stations=12, per=2, z_step=40.0, brackets=""),   # 1
 SLACK = [1.1]   # commanded minus turned (nozzle/pocket play), learned from the strokes (scan 2026-11-17: ~1.12 deg).
 # 2026-12-23 (GitHub issue #2): a disc that turns freely has no play and can even run on (theirs: commanded ~14.9, turned
 # 15.22, wanted 13.80): the slack may go negative, and a stroke is judged against the range it can honestly land in.
+MAX_SHORT = 2   # strokes in a row that turned too little and are continued (turn_to)
 MAX_OFF = 5.0   # the nozzle enters at the pocket's tracked bearing; the drive-point offset only matters for reach
 # front drive: the nearest pocket is always within 7.5 deg (15 deg pitch); entering anywhere in +-7.5 keeps the toolhead
 # box >= 100.5 mm from the axis and the stroke path >= 98.0 (as at 0), so any table angle works (2026-11-18: the owl was
@@ -108,8 +109,11 @@ ZF = 1800   # 2026-11-18: Z travel at 30 mm/s (max_z_velocity); settling after a
 def look(zt):
     g(f"G90\nG0 Z{zt:.1f} F900\nM400")   # 15 mm/s: the look photo follows and the snapshot lags
     if not BACK: g(f"G0 X{PARK[0]} Y{PARK[1]} F6000\nM400")   # back drive: photo from where the stroke ended
-    time.sleep(u1io.picture_lag())   # NOT shorter: the snapshot lags 1-2+ s (2026-11-18: after a 30 mm/s move it showed the bed still moving 1-2 s after M400); stock camera ~1.3 s behind: 2 s
-    img = snap(); s = track.solve(img, zt)
+    for i in range(3):   # one unreadable photo (a flicker of the light, a blurred picture) does not end the scan
+        time.sleep(u1io.picture_lag())   # NOT shorter: the snapshot lags 1-2+ s (2026-11-18: after a 30 mm/s move it showed the bed still moving 1-2 s after M400); stock camera ~1.3 s behind: 2 s
+        img = snap(); s = track.solve(img, zt)
+        if "theta" in s: break
+        print(f"  table not tracked in this photo ({s.get('n', 0)} markers), try {i + 1} of 3", flush=True)
     if "theta" not in s: raise SystemExit(f"table not tracked: {s}")
     axis_update(s)
     LAST.update(img=img, z=zt, s=s); return s
@@ -178,7 +182,7 @@ def stroke(b0, zt, turn, dry=False):
 def turn_to(target, zt, log):
     """turn clockwise in pocket strokes until the table angle is within 2 deg of target (mod 360). Each stroke is sized
     so the NEXT pocket lands on the drive point (no build-up of the per-stroke shortfall), plus the learned slack."""
-    s = look(zt)
+    s = look(zt); short = 0
     for _ in range(30):
         rem = (s["theta"] - target) % 360.0
         if rem < 2.0 or rem > 358.0: return s
@@ -190,21 +194,30 @@ def turn_to(target, zt, log):
         check_stop("before a stroke")
         if CHECK: clear_for_stroke(s, bk, len(log))
         t0 = time.time(); stroke(bk, zt, cmd); s2 = look(zt); d = (s["theta"] - s2["theta"] + 180) % 360 - 180
-        SLACK.append(float(np.clip(cmd - d, -1.0, 2.0)))
         log.append(dict(theta0=s["theta"], theta1=s2["theta"], want=round(want, 3), cmd=round(cmd, 3), turned=round(d, 3), s=round(time.time() - t0, 1)))
         print(f"  stroke: {s['theta']:.2f} -> {s2['theta']:.2f} ({d:+.2f} deg, wanted {want:.2f}, {time.time() - t0:.0f} s)", flush=True)
+        if 1.0 < d < want - 1.0 and short < MAX_SHORT:
+            # turned, but not far enough: the next round measures from here and pushes the rest. Not when the disc did not
+            # move (blocked, or the nozzle missed the pocket) or its axis did (the base slides on the bed)
+            moved = float(np.hypot(s2["cx"] - s["cx"], s2["cy"] - s["cy"]))
+            if moved > 1.5: raise SystemExit(f"stroke turned {d:.2f} deg (wanted {want:.2f}) and the turntable's base moved {moved:.1f} mm: fix the base to the bed, then resume")
+            short += 1; print(f"  turned too little: pushing the rest (try {short} of {MAX_SHORT})", flush=True); s = s2; continue
         # between "all the commanded travel" and "travel minus the play", 1 deg either way: more is a missed pocket or a
         # slipping disc (stop); within it the next stroke is planned from the measured angle anyway
         if not want - 1.0 <= d <= max(want, cmd) + 1.0: raise SystemExit(f"stroke turned {d:.2f} deg (wanted {want:.2f}, pushed {cmd:.2f}): stop")
+        short = 0; SLACK.append(float(np.clip(cmd - d, -1.0, 2.0)))
         s = s2
     raise SystemExit("too many strokes")
 
 def station_pose(d):
-    idx = json.load(open(os.path.join(d, "frames", "index.json"))); P = []
+    idx = json.load(open(os.path.join(d, "frames", "index.json")))
     from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(8) as ex: S = list(ex.map(lambda e: track.solve(cv2.imread(os.path.join(d, "frames", e["file"])), e["z"]), idx))
-    for e, s in zip(idx, S):
-        if "theta" in s and s.get("used", 0) >= 25: P.append((e["z"], s["cx"], s["cy"], s["theta"], s["h"], s["n"]))   # big objects hide most markers
+    for few in (25, 10):   # big objects hide most markers; under 25 the pose is less exact, but the build corrects it
+        P = [(e["z"], s["cx"], s["cy"], s["theta"], s["h"], s["n"]) for e, s in zip(idx, S) if "theta" in s and s.get("used", 0) >= few]
+        if P: break
+    if not P: raise SystemExit("the camera sees too few of the disc's markers in this sweep: the object hides them, or the light changed")
+    if few < 25: print(f"  only {few}-24 markers readable: this view's position is less exact", flush=True)
     P = np.array(P); th = P[:, 3]; th = np.degrees(np.angle(np.mean(np.exp(1j * np.radians(th)))))
     pose = dict(cx=float(np.median(P[:, 1])), cy=float(np.median(P[:, 2])), theta=float(th % 360), h=float(np.median(P[:, 4])),
                 frames=len(P), markers_median=int(np.median(P[:, 5])), theta_sd=float(np.std(((P[:, 3] - th + 180) % 360) - 180)))
@@ -381,6 +394,8 @@ def main():
                             "--park", str(PARK[0]), str(PARK[1]), "--zmin-safe", str((Z_END if DRIVE == "front" else zt) - 1)]
                            + ([] if (ref or not br) else ["--brackets", br]), capture_output=True, text=True)
         if r.returncode != 0: print(r.stdout[-2000:], r.stderr[-2000:]); raise SystemExit("sweep failed")
+        for ln in r.stdout.splitlines():
+            if "bracket" in ln and not ln.startswith("{"): print(ln, flush=True)   # missing exposures were silent
         json.dump(log, open(lf, "w"), indent=1); t_sw = time.time() - t1; t2 = time.time()
         p = station_pose(d)
         if CHECK: EVID.append((_evs(d, p), p, PARK))

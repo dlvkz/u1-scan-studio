@@ -23,8 +23,8 @@ function ask({ title, text = "", ok = "OK", cancel = "Cancel", kind = "" }) {
     okB.className = kind === "danger" ? "danger" : kind === "warn" ? "warnbtn" : "primary";
     const done = (v) => { dlg.close(); okB.onclick = noB.onclick = dlg.oncancel = dlg.onclick = null; res(v); };
     okB.onclick = () => done(true); noB.onclick = () => done(false);
-    dlg.oncancel = (e) => { e.preventDefault(); done(false); };
-    dlg.onclick = (e) => { if (e.target === dlg) done(false); };   // click on the backdrop
+    dlg.oncancel = (e) => { e.preventDefault(); done(null); };   // Esc / the backdrop: null (falsy, but not the cancel button)
+    dlg.onclick = (e) => { if (e.target === dlg) done(null); };
     dlg.showModal(); (cancel ? noB : okB).focus();
   });
 }
@@ -36,13 +36,37 @@ const store = {   // per-viewer settings (overlay layers, detail, custom values)
 const QS = new URLSearchParams(location.search);
 // version + update chip (2026-11-24 user: "notifying about updates from github releases. simple prompt, not bothersome"):
 // the server checks GitHub at most once a day; a newer release shows a small header chip until dismissed for that version
+let VER = null;
 async function checkVersion() {
   try {
-    const v = await api("/api/version"); $("#appVer").textContent = "v" + v.version;
-    if (v.update) { $("#updOpen").textContent = `Update: v${v.latest}`; $("#updChip").classList.remove("hidden"); }
+    const v = VER = await api("/api/version"); $("#appVer").textContent = "v" + v.version;
+    if (v.update) {
+      $("#updOpen").textContent = `Update: v${v.latest}`; $("#updChip").classList.remove("hidden");
+      $("#updOpen").title = v.install ? "Install the update" : "Open the release page to download it";
+    }
   } catch {}
 }
-$("#updOpen").onclick = async (e) => { e.preventDefault(); try { toast((await post("/api/version/open")).msg); } catch (err) { toast(err.message, 6000); } };
+const openRelease = async () => { try { toast((await post("/api/version/open")).msg); } catch (err) { toast(err.message, 6000); } };
+// 2026-12-24 user: "could it run the install right away instead?": an installed copy downloads and installs it itself
+// (the server checks the download against the release), then closes; the installer opens the app again
+$("#updOpen").onclick = async (e) => {
+  e.preventDefault();
+  if (!VER?.install) return openRelease();
+  const a = await ask({ title: `Install v${VER.latest}?`, ok: "Install now", cancel: "What's new",
+    text: VER.install === "windows" ? "The app downloads the update, closes, and the installer opens it again (a console window adds any new components first). Scans and settings are kept."
+      : "The app downloads the update, closes, installs it and opens again (up to a few minutes if new components are needed). Scans and settings are kept." });
+  if (a === false) return openRelease();
+  if (!a) return;
+  let st;
+  try { st = await post("/api/version/install"); } catch (err) { return toast(err.message, 8000); }
+  while (st.phase === "download") {
+    const pc = st.total ? Math.round(st.got / st.total * 100) : 0;
+    $("#updOpen").textContent = `Downloading v${VER.latest}… ${pc} %`;
+    await new Promise((r) => setTimeout(r, 700)); try { st = await api("/api/version/install"); } catch { break; }
+  }
+  if (st.phase === "install") { $("#updOpen").textContent = "Installing…"; toast("installing the update: the app closes and opens again", 10000); }
+  else { $("#updOpen").textContent = `Update: v${VER.latest}`; toast("update not installed: " + (st.msg || "no answer from the app"), 10000); }
+};
 $("#updX").onclick = async () => { $("#updChip").classList.add("hidden"); try { await post("/api/version/dismiss"); } catch {} };
 checkVersion(); setTimeout(checkVersion, 20000);   // the first start's check runs in the background: look again shortly
 
@@ -82,6 +106,7 @@ async function pollStatus() {
     const running = JOBS.filter((j) => j.running);
     $("#jobBadge").textContent = running.length; $("#jobBadge").classList.toggle("hidden", !running.length);
     if (view === "jobs") renderJobs();
+    if (view === "scans") scanBars();
   } catch (e) { $("#pChip").textContent = "app backend offline"; $("#pChip").className = "chip bad"; $("#zChip").classList.add("hidden"); $("#camChip").classList.add("hidden"); }
 }
 setInterval(pollStatus, 1000); pollStatus();
@@ -186,6 +211,7 @@ let TRACK = null, trackT = 0, trackBusy = false, nTrack = 0, t0Track = performan
 const grab = document.createElement("canvas");
 async function trackOnce() {
   if (trackBusy || view !== "scan") return;
+  if (performance.now() - trackT < 3000 && JOBS.some((j) => j.running && !j.printer)) return;   // a build needs the processor: one look every 3 s
   const el = source === "webrtc" ? gVideo : gSnap;
   const w = source === "webrtc" ? gVideo.videoWidth : gSnap.naturalWidth, h = source === "webrtc" ? gVideo.videoHeight : gSnap.naturalHeight;
   if (!w || !h) return;
@@ -248,18 +274,37 @@ async function fetchLog(id) {
   const r = await api(`/api/jobs/${id}/log?since=${L.n}`); L.lines.push(...r.lines); L.n = r.n; return L;
 }
 let selJob = null;
+function jobBar(j) {   // the Scan page's progress, without its camera view and marker tracking
+  const p = j.running && j.progress; if (!p) return "";
+  const pc = Math.round((p.frac || 0) * 100);
+  return `<div class="bar" role="progressbar" aria-valuenow="${pc}" aria-valuemin="0" aria-valuemax="100"><div style="width:${pc}%"></div></div>
+    <div class="row between runmeta"><span>${esc(p.phase || "Starting…")} · ${pc} %</span><span class="dim">${p.eta != null ? `${mins(p.eta)} left` : ""}</span></div>`;
+}
+const REPAIRED = new Set();   // repairs whose result was shown
+let BUSY = [];   // names with a running job at the last look
+function scanBars() {   // My scans: the same bar on the scan's card and in its page; both load again when the job has ended
+  const jobOf = (n) => JOBS.find((j) => j.running && j.root === n), ended = BUSY.filter((n) => !jobOf(n));
+  BUSY = JOBS.filter((j) => j.running).map((j) => j.root);
+  const list = !$("#scanList").classList.contains("hidden");
+  for (const n of ended) { const j = JOBS.filter((x) => x.root === n && x.kind === "repair").slice(-1)[0]; if (j && !REPAIRED.has(j.id)) { REPAIRED.add(j.id); repairDone(j); } }
+  if (ended.length && list) return loadScans();
+  if (!list && CUR && ended.includes(CUR.name)) return openScan(CUR.name);
+  const show = (el, n) => { const j = jobOf(n); el.innerHTML = j ? jobBar(j) : ""; };
+  if (list) $$(".scan-card:not(.empty)").forEach((c) => show(c.querySelector(".cardrun"), c.dataset.name));
+  else if (CUR) show($("#dRun"), CUR.name);
+}
 async function renderJobs() {
   const box = $("#jobList");
   box.innerHTML = JOBS.slice().reverse().map((j) => `<div class="job ${j.id === selJob ? "sel" : ""}" data-id="${j.id}">
     <span class="st ${j.running ? "" : j.rc === 0 ? "dim" : ""}">${j.running ? (j.stop_requested ? "stopping…" : "running") : "exit " + j.rc}</span>
-    <b>${esc(j.kind)}</b> ${esc(j.root)}<br><span class="dim">${esc(j.step || j.last).slice(0, 80)}</span></div>`).join("") || '<div class="dim">no jobs yet</div>';
+    <b>${esc(j.kind)}</b> ${esc(j.root)}<br><span class="dim">${esc(j.step || j.last).slice(0, 80)}</span>${jobBar(j)}</div>`).join("") || '<div class="dim">no jobs yet</div>';
   $$("#jobList .job").forEach((d) => d.onclick = () => { selJob = d.dataset.id; renderJobs(); });
   if (!selJob && JOBS.length) selJob = JOBS[JOBS.length - 1].id;
   const j = JOBS.find((x) => x.id === selJob); if (!j) return;
   $("#logTitle").textContent = `${j.kind} · ${j.root} · ${j.cmd}`;
   const sb = $("#stopBtn"); sb.classList.toggle("hidden", !j.running);
-  sb.textContent = j.kind === "process" ? "Stop processing" : "Stop (between strokes)";
-  sb.onclick = async () => { if (!await ask({ title: "Stop this job?", text: j.kind === "process" ? "" : "A scan stops before its next turn.", ok: "Stop", kind: "danger" })) return; try { toast((await post(`/api/jobs/${j.id}/stop`)).msg, 6000); } catch (e) { toast(e.message); } };
+  sb.textContent = j.kind === "process" ? "Stop processing" : j.kind === "repair" ? "Stop the repair" : "Stop (between strokes)";
+  sb.onclick = async () => { if (!await ask({ title: "Stop this job?", text: j.printer ? "A scan stops before its next turn." : "", ok: "Stop", kind: "danger" })) return; try { toast((await post(`/api/jobs/${j.id}/stop`)).msg, 6000); } catch (e) { toast(e.message); } };
   const L = await fetchLog(j.id); const pre = $("#jobLog"); const atEnd = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 30;
   pre.textContent = L.lines.slice(-3000).join("\n"); if (atEnd) pre.scrollTop = pre.scrollHeight;
 }
@@ -284,10 +329,11 @@ async function loadScans() {
   const list = await api("/api/scans");
   const thumb = (s) => !s.thumb ? "" : `/api/thumb/${encodeURIComponent(s.name)}?v=${Math.round(s.mtime)}`;
   $("#scanList").innerHTML = list.map((s) => `<div class="scan-card" data-name="${esc(s.name)}">
-    <div class="thumb" style="background-image:url('${thumb(s)}')"></div>
+    <div class="thumb" style="background-image:url('${thumb(s)}')"><div class="cardrun"></div></div>
     <div class="meta"><span class="state ${s.mesh ? "ready" : /…/.test(s.state) ? "busy" : ""}">${s.mesh ? "model ready" : esc(s.state)}</span><b>${esc(s.name)}</b><span class="dim">${s.detail ? s.detail + " · " : ""}${s.stations} views<br>${new Date((s.created || s.mtime) * 1000).toLocaleString()}</span></div></div>`).join("");
   padScans();
   $$(".scan-card:not(.empty)").forEach((c) => c.onclick = () => openScan(c.dataset.name));
+  scanBars();
 }
 $("#backBtn").onclick = loadScans;
 $("#impBtn").onclick = () => $("#impFile").click();
@@ -313,6 +359,17 @@ $("#expBtn").onclick = async () => {
   } catch (err) { toast("not exported: " + err.message, 7000); }
 };
 let CUR = null;
+async function deleteScan(version) {   // no version: the whole scan
+  if (!CUR) return;
+  const name = CUR.name, r = version && CUR.recons.find((x) => x.dir === version);
+  if (!await ask({ title: version ? `Delete this model of ${name}?` : `Delete ${name}?`, ok: "Delete", kind: "danger",
+    text: (version ? `${r.label}: the photos and the other models stay.` : "All its photos and models are deleted, with everything in its folder.") + " This cannot be undone." })) return;
+  try {
+    await api(`/api/scans/${encodeURIComponent(name)}${version ? "?version=" + encodeURIComponent(version) : ""}`, { method: "DELETE" });
+    toast(version ? "model deleted" : name + " deleted"); await (version ? openScan(name) : loadScans());
+  } catch (e) { toast("not deleted: " + e.message, 8000); }
+}
+$("#delBtn").onclick = () => deleteScan();
 async function showPalette(name) {   // the colour 3MF's filaments as swatches next to its button
   const p = await api(`/api/palette/${encodeURIComponent(name)}`).catch(() => null);
   if (CUR?.name !== name) return false;
@@ -326,6 +383,12 @@ async function openInOrca(name, btn, k = 4) {   // the backend opens snapmaker-o
   catch (e) { toast(e.message, 6000); }
   finally { btn.disabled = false; btn.innerHTML = old; if (CUR?.name === name) showPalette(name); }
 }
+$("#cadBtn").onclick = async (e) => {   // made first, so that an error shows as a message, not as a broken download
+  e.preventDefault(); const url = e.currentTarget.href; toast("Making the CAD file…");
+  const r = await fetch(url).catch(() => null);
+  if (!r?.ok) { toast((await r?.json().catch(() => null))?.detail || "the CAD file could not be made", 8000); return; }
+  const a = document.createElement("a"); a.href = url; a.download = ""; document.body.append(a); a.click(); a.remove();
+};
 document.addEventListener("click", (e) => {   // the Files menu: opens on its button, closes on a pick or any other click
   const m = $("#filesMenu"); if (!m) return;
   if (e.target.closest("#filesBtn")) { m.classList.toggle("hidden"); return; }
@@ -334,10 +397,10 @@ document.addEventListener("click", (e) => {   // the Files menu: opens on its bu
 async function openScan(name) {
   const d = await api(`/api/scans/${encodeURIComponent(name)}`); CUR = d;
   $("#scanList").classList.add("hidden"); $("#scanDetail").classList.remove("hidden");
-  $("#dName").textContent = d.name;
+  $("#dName").textContent = d.name; scanBars();
   $("#procDetail").value = d.plan?.detail || d.process?.detail || "standard";   // process at the detail the scan was captured with
   const hasMesh = d.recons.some((r) => r.meshes.some((m) => m.includes("clean")));
-  $("#dlBtns").classList.toggle("hidden", !hasMesh);
+  $("#dlBtns").classList.toggle("hidden", !hasMesh); $("#repTools").classList.toggle("hidden", !hasMesh);
   $$("#dlBtns a").forEach((a) => a.href = `/api/export/${encodeURIComponent(d.name)}?fmt=${a.dataset.fmt}${a.dataset.k ? `&colours=${a.dataset.k}` : ""}`);
   $("#filesMenu").classList.add("hidden");
   $("#orcaBtn").onclick = () => openInOrca(d.name, $("#orcaBtn"), 4);
@@ -354,8 +417,9 @@ async function openScan(name) {
   const F = (p) => `/api/file/${encodeURIComponent(d.name)}/${p}`;
   // 2026-11-22 user: "remove this technical details checkbox, just show the info by default, in a compact way so layout
   // stays the same": views (angle, frames, the movement check's shift), versions, frames, images in About this scan
-  $("#reconTbl").innerHTML = '<tr><th>output</th><th class="num">PSNR</th><th class="num">size mm</th></tr>' + d.recons.map((r) =>
-    `<tr><td>${esc(r.dir)}</td><td class="num">${r.psnr ?? "–"}</td><td class="num">${r.extent ? r.extent.map((v) => v.toFixed(0)).join(" × ") : "–"}</td></tr>`).join("");
+  $("#reconTbl").innerHTML = '<tr><th>output</th><th class="num">PSNR</th><th class="num">size mm</th><th></th></tr>' + d.recons.map((r) =>
+    `<tr><td>${esc(r.dir)}</td><td class="num">${r.psnr ?? "–"}</td><td class="num">${r.extent ? r.extent.map((v) => v.toFixed(0)).join(" × ") : "–"}</td><td><button class="small" data-del="${esc(r.dir)}" title="Delete this model, keep the photos">Delete</button></td></tr>`).join("");
+  $$("#reconTbl [data-del]").forEach((b) => b.onclick = () => deleteScan(b.dataset.del));
   const mvp = d.process && d.process.passes && d.process.passes.length ? d.process.passes[d.process.passes.length - 1] : null;
   const mvs = {}; if (mvp) for (const s of mvp.stations) mvs["s" + s.station] = s;
   $("#stTbl").innerHTML = `<tr><th>view</th><th class="num">angle</th><th class="num">frames</th>${mvp ? '<th class="num" title="shift found by the movement check">shift</th>' : ""}</tr>` + d.stations.map((s) => {
@@ -451,6 +515,7 @@ function makeViewer() {
   return v;
 }
 function clearSlot(i) {
+  if (i === 0) { marks = []; paintUi(); }
   const m = viewer.slots[i]; if (m) { viewer.scene.remove(m); m.geometry.dispose(); m.material.dispose(); }
   viewer.slots[i] = null; viewer.names[i] = ""; viewer.mesh = viewer.slots[0]; viewer.dirty = true;
 }
@@ -469,6 +534,62 @@ function frameViewer() {   // slot 1 (comparison) stands to the right of slot 0,
   const info = (m) => `${(m.geometry.index ? m.geometry.index.count / 3 : m.geometry.attributes.position.count / 3).toLocaleString()} faces`;
   const S = a.geometry.boundingBox.getSize(new THREE.Vector3());
   $("#meshInfo").textContent = b ? `left: ${viewer.names[0]} · right: ${viewer.names[1]}` : `${info(a)} · ${S.x.toFixed(0)} × ${S.y.toFixed(0)} × ${S.z.toFixed(0)} mm`;
+}
+// ------------------------------------------------------------------ repair (tools/repair_mesh.py): automatic, or where the user painted
+let marks = [], painting = false;   // marks: strokes, each a list of [x, y, z, radius] in the mesh's mm
+const PAINT = [255, 47, 208];
+function paintUi() {
+  $("#paintBtn").setAttribute("aria-pressed", painting); $("#paintTools").classList.toggle("hidden", !painting); $("#viewer3d").classList.toggle("painting", painting);
+  $("#brushMm").textContent = `${(+$("#brush").value).toFixed(1)} mm`; $("#paintUndo").disabled = $("#paintClear").disabled = !marks.length;
+  $("#repBtn").textContent = marks.length ? "Repair painted places" : "Repair";
+}
+function paintDabs(dabs, fresh) {   // colours the vertices inside the dabs; fresh: from the model's own colours
+  const g = viewer.slots[0].geometry, P = g.attributes.position.array;
+  if (!g.attributes.color) { g.setAttribute("color", new THREE.BufferAttribute(new Uint8Array(P.length).fill(184), 3, true)); viewer.slots[0].material.dispose(); viewer.slots[0].material = meshMat(true); }
+  const C = g.attributes.color, k = C.itemSize, top = C.array instanceof Float32Array ? 255 : 1;
+  g.userData.own = g.userData.own || C.array.slice(); if (fresh) C.array.set(g.userData.own);
+  for (const [x, y, z, r] of dabs) for (let i = 0, j = 0; i < P.length; i += 3, j += k) {
+    const a = P[i] - x, b = P[i + 1] - y, c = P[i + 2] - z;
+    if (a * a + b * b + c * c < r * r) for (let n = 0; n < 3; n++) C.array[j + n] = PAINT[n] / top;
+  }
+  C.needsUpdate = true; viewer.dirty = true;
+}
+function paintSetup(el) {   // a drag that starts on the model paints, one beside it turns the view
+  const ray = new THREE.Raycaster(); let on = null, at = null;
+  const hit = (e) => {
+    const m = viewer?.slots[0]; if (!m) return null;
+    const r = el.getBoundingClientRect(); ray.setFromCamera(new THREE.Vector2((e.clientX - r.left) / r.width * 2 - 1, 1 - (e.clientY - r.top) / r.height * 2), viewer.camera);
+    return ray.intersectObject(m)[0]?.point;
+  };
+  const dab = (p) => { const d = [p.x, p.y, p.z, +$("#brush").value]; on.push(d); paintDabs([d]); };
+  el.addEventListener("pointerdown", (e) => {
+    if (!painting || e.button !== 0) return;
+    const p = hit(e); if (!p) return;
+    e.stopPropagation(); e.preventDefault(); el.setPointerCapture(e.pointerId); on = []; marks.push(on); dab(p); paintUi();   // capture phase: the view does not turn
+  }, true);
+  el.addEventListener("pointermove", (e) => {
+    if (!on) return;
+    if (!at) requestAnimationFrame(() => { const p = on && at && hit(at); at = null; if (p) dab(p); });   // one ray per frame
+    at = e;
+  });
+  const end = () => { on = at = null; }; el.addEventListener("pointerup", end); el.addEventListener("pointercancel", end);
+}
+paintSetup($("#viewer3d"));
+$("#paintBtn").onclick = () => { painting = !painting; if (!painting && marks.length) { marks = []; paintDabs([], true); } paintUi(); };
+$("#brush").oninput = paintUi;
+$("#paintUndo").onclick = () => { marks.pop(); paintDabs(marks.flat(), true); paintUi(); };
+$("#paintClear").onclick = () => { marks = []; paintDabs([], true); paintUi(); };
+$("#repBtn").onclick = async () => {
+  const [src, mesh] = $("#meshSel").value.split("/"), dabs = marks.flat();
+  if (!CUR || mesh !== "mesh_clean.ply") return toast("choose a finished model first");
+  if (!await ask({ title: dabs.length ? "Repair the painted places?" : "Repair this model?", ok: "Repair",
+    text: (dabs.length ? "Only there: thin bits are removed, small gaps and hollows closed, the surface smoothed." : "Under the object, where no photo could see: thin walls are removed and hollows filled. For other places, use Paint first.") + " The model before the repair is kept." })) return;
+  try { await post("/api/jobs", { kind: "repair", name: CUR.name, options: { src, marks: dabs } }); painting = false; paintUi(); toast("repairing the model (about a minute)"); }
+  catch (e) { toast("not started: " + e.message, 6000); }
+};
+function repairDone(j) {
+  if (j.stop_requested) return;
+  toast(j.rc !== 0 ? "not repaired: " + (j.error || "see Jobs") : /nothing to repair/.test(j.last) ? "No faults found. Use Paint to mark a place yourself." : "Model repaired. The one before is in the model menu.", 8000);
 }
 const LOAD_SEQ = [0, 0];
 async function loadMesh(scan, recon, mesh, slot = 0) {
@@ -950,10 +1071,11 @@ async function renderRun(pipe, loose) {
   const sb = $("#gStop"); sb.classList.toggle("hidden", !(job && job.running));
   if (job && job.running) {
     const lib = job.kind === "library";
-    sb.textContent = job.kind === "process" ? "Stop building" : job.stop_requested ? "Stopping after this step…" : lib ? "Stop recording" : "Stop the scan";
+    sb.textContent = job.kind === "process" ? "Stop building" : job.kind === "repair" ? "Stop the repair" : job.stop_requested ? "Stopping after this step…" : lib ? "Stop recording" : "Stop the scan";
     sb.disabled = !!job.stop_requested;
     sb.onclick = async () => {
       const q = job.kind === "process" ? { title: "Stop building the model?", text: "You can build it again from My scans." }
+                                       : job.kind === "repair" ? { title: "Stop the repair?", text: "The model stays as it is." }
                                        : lib ? { title: "Stop recording?", text: "It stops after the current angle. Continue later from Setup." }
                                        : { title: "Stop the scan?", text: "It stops before the next turn. You can continue it later." };
       if (!await ask({ ...q, ok: "Stop", kind: "danger" })) return;

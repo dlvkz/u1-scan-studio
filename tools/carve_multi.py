@@ -51,16 +51,21 @@ class Station:
 
 DARK_T = float(os.environ.get("U1_DARK_T", "0"))  # dark-on-dark threshold (max channel, both photos); 0 = off
 
+def match_gain(b1, b0, diff_thr=28.0):
+    """brightness/colour gain per channel from pixels that match the reference (2026-11-17 plush: a big coloured object
+    moves the auto exposure + white balance; the whole-frame median ratio was off by up to 17%)"""
+    s1, s0 = b1[::4, ::4].reshape(-1, 3), b0[::4, ::4].reshape(-1, 3); lit = s0.min(1) > 25; ok = lit; g = np.ones(3, np.float32)
+    for _ in range(3):
+        if not ok.any(): break
+        g = np.array([np.median(s1[ok, c] / s0[ok, c]) for c in range(3)], np.float32)
+        ok = lit & (np.abs(s1 - s0 * g).max(1) < 0.6 * diff_thr + 0.04 * s0.max(1))
+    return g
+
 def tt_silhouette(img, emp, diff_thr, dil, ncc_thr=0.5, w=7, unsure=False, sure_d=10.0, band=0):
     """turntable: object where the marker pattern of the empty reference is gone (normalised cross-correlation, a
     shadow keeps it), and in untextured background where the colour differs (sim_occlusion.py, 2026-11-16)"""
     b1, b0 = cv2.GaussianBlur(img, (5, 5), 0).astype(np.float32), cv2.GaussianBlur(emp, (5, 5), 0).astype(np.float32)
-    # brightness/colour gain per channel from pixels that match the reference (2026-11-17 plush: a big coloured object
-    # moves the auto exposure + white balance; the whole-frame median ratio was off by up to 17%)
-    s1, s0 = b1[::4, ::4].reshape(-1, 3), b0[::4, ::4].reshape(-1, 3); ok = s0.min(1) > 25; g = np.ones(3, np.float32)
-    for _ in range(3):
-        g = np.array([np.median(s1[ok, c] / s0[ok, c]) for c in range(3)], np.float32)
-        ok = (s0.min(1) > 25) & (np.abs(s1 - s0 * g).max(1) < 0.6 * diff_thr + 0.04 * s0.max(1))
+    g = match_gain(b1, b0, diff_thr)
     d = np.abs(b1 - b0 * g).max(2)
     F_ = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY).astype(np.float32); R_ = cv2.cvtColor(emp, cv2.COLOR_BGR2GRAY).astype(np.float32)
     bx = lambda a: cv2.boxFilter(a, -1, (w, w)); mf, mr = bx(F_), bx(R_)
@@ -108,10 +113,7 @@ def tt_shade(img, emp, diff_thr=28.0, w=7):
     wall -- one view cannot tell them apart. 2026-11-20 owl + purple plush: the shadow patches touching the silhouette
     (wing, legs) were labelled object for NeuS and grew ragged flaps toward them."""
     b1, b0 = cv2.GaussianBlur(img, (5, 5), 0).astype(np.float32), cv2.GaussianBlur(emp, (5, 5), 0).astype(np.float32)
-    s1, s0 = b1[::4, ::4].reshape(-1, 3), b0[::4, ::4].reshape(-1, 3); ok = s0.min(1) > 25; g = np.ones(3, np.float32)
-    for _ in range(3):
-        g = np.array([np.median(s1[ok, c] / s0[ok, c]) for c in range(3)], np.float32)
-        ok = (s0.min(1) > 25) & (np.abs(s1 - s0 * g).max(1) < 0.6 * diff_thr + 0.04 * s0.max(1))
+    g = match_gain(b1, b0, diff_thr)
     R_ = cv2.cvtColor(emp, cv2.COLOR_BGR2GRAY).astype(np.float32); mr = cv2.boxFilter(R_, -1, (w, w))
     tex = cv2.boxFilter(R_ * R_, -1, (w, w)) - mr ** 2 > 60
     L1, L0 = b1.sum(2) + 1, (b0 * g).sum(2) + 1
@@ -171,9 +173,9 @@ def main():
     X0 = np.stack(np.meshgrid(xs, ys, zs, indexing="ij"), -1).reshape(-1, 3); shape = (len(xs), len(ys), len(zs))
     keep = np.ones(len(X0), bool); os.makedirs(os.path.join(root, "carve"), exist_ok=True); report = {}
     try:
-        import torch; GPU = torch.cuda.is_available() and "--cpu" not in a
+        import torch, gpu; GPU = gpu.OK and "--cpu" not in a
     except ImportError: GPU = False
-    if GPU: X0g = torch.from_numpy(X0.astype(np.float32)).to("cuda")
+    if GPU: X0g = torch.from_numpy(X0.astype(np.float32)).to(gpu.DEV)
     from concurrent.futures import ThreadPoolExecutor; POOL = ThreadPoolExecutor(8)
     import hashlib; cache_ok = "--no-cache" not in a; chain = ""
     stride = int(arg(a, "--stride", 2))  # every 2nd 1-mm sweep frame: neighbours differ by ~1 px (half the carve time)
@@ -204,18 +206,18 @@ def main():
         if GPU:
             # 2026-11-18 speed-up: projection on the GPU (cv2.projectPoints: ~4 s per frame for 15M voxels, the whole
             # carve took 29 min for 12 stations), silhouettes computed in threads ahead of use; same rule and result
-            Xs = X0g[torch.from_numpy(sel).to("cuda")]
-            Rk = torch.tensor(s.R, dtype=torch.float32, device="cuda"); tk = torch.tensor(s.t, dtype=torch.float32, device="cuda")
+            Xs = X0g[torch.from_numpy(sel).to(gpu.DEV)]
+            Rk = torch.tensor(s.R, dtype=torch.float32, device=gpu.DEV); tk = torch.tensor(s.t, dtype=torch.float32, device=gpu.DEV)
             Xk = (Xs - tk) @ Rk; del Xs; below = (Xk[:, 2] < -1.0).cpu().numpy()
-            cf_ = torch.tensor(s.coef, dtype=torch.float32, device="cuda")
+            cf_ = torch.tensor(s.coef, dtype=torch.float32, device=gpu.DEV)
             Vb = torch.stack([Xk[:, 0], Xk[:, 1], Xk[:, 2] + Xk[:, 0] * cf_[0] + Xk[:, 1] * cf_[1] + cf_[2]], -1); del Xk
-            mv = torch.tensor(s.mv, dtype=torch.float32, device="cuda")
-            dark = torch.zeros(len(sel), dtype=torch.int16, device="cuda"); seen = torch.zeros_like(dark); dds = torch.zeros_like(dark)
+            mv = torch.tensor(s.mv, dtype=torch.float32, device=gpu.DEV)
+            dark = torch.zeros(len(sel), dtype=torch.int16, device=gpu.DEV); seen = torch.zeros_like(dark); dds = torch.zeros_like(dark)
             def _sil(fr_):
                 z, fimg, femp = fr_; img = cv2.imread(fimg); emp = cv2.imread(femp); M_, U_ = s.silhouette_u(img, emp, dthr, dil)
                 return z, img, M_ > 0, U_ == 1, U_ == 2, s.plate_mask(z) > 0
             for j, (z, img, Mv, Pv, Dv, pm) in enumerate(POOL.map(_sil, frs)):
-                Mg = torch.from_numpy(Mv).to("cuda"); Pg = torch.from_numpy(Pv).to("cuda"); Pm = torch.from_numpy(pm).to("cuda"); Dg = torch.from_numpy(Dv).to("cuda")
+                Mg = torch.from_numpy(Mv).to(gpu.DEV); Pg = torch.from_numpy(Pv).to(gpu.DEV); Pm = torch.from_numpy(pm).to(gpu.DEV); Dg = torch.from_numpy(Dv).to(gpu.DEV)
                 u, dep = cam.project_torch(par, Vb - float(z) * mv); ui = torch.round(u).long()
                 inimg = (dep > 0) & (ui[:, 0] >= 0) & (ui[:, 0] < cam.W) & (ui[:, 1] >= 0) & (ui[:, 1] < cam.H)
                 ui = ui.clamp_min(0); ui[:, 0].clamp_(max=cam.W - 1); ui[:, 1].clamp_(max=cam.H - 1)

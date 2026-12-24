@@ -12,13 +12,15 @@
      still runs and is reported.
   4. mesh of the LAST pass only (extract + photo texture + views; pass 1 no longer meshes when a pass 2 follows)
   5. trim the disc (trim_base.py --zlow 0 --z -1) -> mesh_clean.ply, views_clean.png
+  6. repair where no photo could see (repair_mesh.py) -> <out>_fix<N>, the current model; the one before is kept
 Detail presets (2026-11-18, user: "this is just too long ... make a quick scan version"): --detail quick|standard|fine
 sets the carve voxel, the pixel budget, the training length, the mesh resolution and the pass count; single flags
 (--voxel --budget --iters --res --passes) override the preset. Benchmarks: TURNTABLE.md "Detail levels".
 Progress lines start with "## " (the app shows them as the step); process.json gets the timing of every step.
 --build-only (2026-11-23): only the station build (CPU: layout + backgrounds into the scan folder), e.g. before
 exporting a scan to build it on a PC with an NVIDIA GPU (the other PC then needs no background library).
-usage: python process_scan.py <root> [--detail standard] [--passes N] [--skip-carve] [--moved-mm 1.5] [--moved-deg 1.0] [--build-only]"""
+usage: python process_scan.py <root> [--detail standard] [--passes N] [--skip-carve] [--moved-mm 1.5] [--moved-deg 1.0] [--build-only] [--no-repair]
+--no-repair (or U1_NO_REPAIR=1): step 6 is skipped (benchmarks against builds before the repair step)"""
 import os, sys, json, subprocess, time
 import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
@@ -106,10 +108,10 @@ def restore_unbaked(root):
             c0 = json.load(open(b0)); pose_bake.save_chain(sd, np.array(c0["R"]), np.array(c0["t"]), "restored the station build (re-processing)"); n += 1
     if n: print(f"## restored the station build's poses in {n} stations (the last run's corrections are kept as backups)", flush=True)
 
-def run(cmd, env):
+def run(cmd, env, steps=True):
     print("## run: " + " ".join(os.path.basename(c) if i == 1 else c for i, c in enumerate(cmd)), flush=True)
     p = subprocess.Popen(cmd, cwd=HERE, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
-    for line in p.stdout: print(line.rstrip(), flush=True)
+    for line in p.stdout: print(line.rstrip() if steps else line.rstrip().removeprefix("## step: "), flush=True)
     if p.wait() != 0: raise SystemExit(f"step failed: {os.path.basename(next(c for c in cmd if c.endswith('.py')))} (exit {p.returncode})")
 
 def movement(root, od, mm_lim, deg_lim):
@@ -171,9 +173,15 @@ def main():
     print("## step: mesh", flush=True); timed("mesh", recon(od, "extract,texture,render"))
     print("## step: trim the disc", flush=True)
     timed("trim", [PY, "-u", "trim_base.py", root, "--zlow", "0", "--z", "-1", "--out", od])
-    summary.update(final=od, minutes=round((time.time() - t0) / 60, 1))
-    json.dump(summary, open(os.path.join(root, "process.json"), "w"), indent=1)
-    print(f"## done: {od} in {summary['minutes']} min ({detail})", flush=True)
+    pj = os.path.join(root, "process.json"); mins = lambda: round((time.time() - t0) / 60, 1)
+    summary.update(final=od, minutes=mins()); json.dump(summary, open(pj, "w"), indent=1)
+    if "--no-repair" in a or os.environ.get("U1_NO_REPAIR") == "1": print(f"## done: {od} in {summary['minutes']} min ({detail}, not repaired)", flush=True); return
+    print("## step: repair", flush=True); t = time.time()
+    try: run([sys.executable, "-u", "repair_mesh.py", root, "--src", od], env, steps=False)   # makes the repaired model "final"
+    except SystemExit as e: print(f"## not repaired, the model stays as it is: {e}", flush=True)
+    summary["final"] = json.load(open(pj))["final"]; times["repair"] = round(time.time() - t, 1); summary["minutes"] = mins()
+    json.dump(summary, open(pj, "w"), indent=1)
+    print(f"## done: {summary['final']} in {summary['minutes']} min ({detail})", flush=True)
 
 if __name__ == "__main__":
     main()

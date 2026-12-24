@@ -179,7 +179,7 @@ def version_get():
         threading.Thread(target=_upd_check, daemon=True).start()
     newer = bool(latest) and _vtuple(latest) > _vtuple(VERSION)
     return dict(version=VERSION, latest=latest or None, url=d.get("url") if newer else None,
-                update=newer and d.get("dismissed") != latest)
+                update=newer and d.get("dismissed") != latest, install=_install_mode())
 
 @app.post("/api/version/dismiss")
 def version_dismiss():
@@ -192,6 +192,99 @@ def version_open():
     d = _upd_load(); url = d.get("url") or f"https://github.com/{REPO}/releases/latest"
     if not url.startswith(f"https://github.com/{REPO}/"): raise HTTPException(400, "unexpected release URL")
     show_folder(url); return dict(msg="opened the release page")
+
+# ---------------------------------------------------------------- installing an update from the app
+# 2026-12-24 user: "the update button still only opens the github releases? could it run the install right away
+# instead?": an installed copy downloads the latest release's own package for this system from GitHub (sha256 checked
+# against the digest GitHub lists for the file), starts its installer and closes; the installer opens the app again.
+#   Windows (installed by the setup.exe: Inno's uninstaller sits in the program folder): the setup.exe runs /SILENT,
+#     keeps the folder and the options chosen before, and its last step starts the app (setup.bat first, as after any
+#     install: new packages are added).
+#   Linux (installed by install.sh, not a git folder): the tar is unpacked and its install.sh runs over this folder
+#     (keeps the Python environment; model building stays as it was), then the app starts again.
+#   Anything else (a git checkout, the Mac app built from git): the release page, as before.
+# Logs: <data>/updates/install.log. U1_UPDATE_API / U1_UPDATE_DL / U1_UPDATE_MODE: testing only.
+UPD_DIR = os.path.join(u1paths.DATA, "updates"); UPD_STATE = {}
+UPD_API = os.environ.get("U1_UPDATE_API") or f"https://api.github.com/repos/{REPO}/releases/latest"
+UPD_DL = os.environ.get("U1_UPDATE_DL") or f"https://github.com/{REPO}/releases/download/"
+
+def _install_mode():
+    """how this copy installs an update: "windows", "linux" or None (open the release page)"""
+    if "U1_UPDATE_MODE" in os.environ: return os.environ["U1_UPDATE_MODE"] or None
+    r = u1paths.ROOT
+    if os.name == "nt" and os.path.isfile(os.path.join(r, "unins000.exe")): return "windows"
+    if sys.platform.startswith("linux") and os.path.isfile(os.path.join(r, "install.sh")) and os.path.isfile(os.path.join(r, "u1-scan-studio")) \
+            and not os.path.isdir(os.path.join(r, ".git")): return "linux"
+    return None
+
+def _upd_asset(mode):
+    """the latest release's package for this system, asked fresh: (version, url, size, sha256 or None)"""
+    ua = {"Accept": "application/vnd.github+json", "User-Agent": f"U1-Scan-Studio/{VERSION}"}
+    r = json.load(urllib.request.urlopen(urllib.request.Request(UPD_API, headers=ua), timeout=10))
+    ver = str(r.get("tag_name") or "").lstrip("vV")
+    want = f"U1ScanStudio-{ver}-setup.exe" if mode == "windows" else f"U1ScanStudio-{ver}-linux-x86_64.tar.gz"
+    for a in r.get("assets") or []:
+        if a.get("name") != want: continue
+        url = str(a.get("browser_download_url") or "")
+        if not url.startswith(UPD_DL): raise RuntimeError("unexpected download address")
+        dg = str(a.get("digest") or "")
+        return ver, url, int(a.get("size") or 0), dg[7:].lower() if dg.startswith("sha256:") else None
+    raise RuntimeError(f"v{ver} has no {want} to download: get it from the release page")
+
+def _upd_run(mode):
+    import hashlib, importlib.util
+    part = None
+    try:
+        ver, url, size, sha = _upd_asset(mode)
+        if _vtuple(ver) <= _vtuple(VERSION): raise RuntimeError(f"v{ver} is not newer than this v{VERSION}")
+        os.makedirs(UPD_DIR, exist_ok=True)
+        for f in glob.glob(os.path.join(UPD_DIR, "U1ScanStudio-*")): os.remove(f)   # earlier downloads
+        dst = os.path.join(UPD_DIR, url.rsplit("/", 1)[1]); part = dst + ".part"; h = hashlib.sha256()
+        UPD_STATE.update(phase="download", version=ver, got=0, total=size)
+        rq = urllib.request.Request(url, headers={"User-Agent": f"U1-Scan-Studio/{VERSION}"})
+        with urllib.request.urlopen(rq, timeout=30) as r, open(part, "wb") as f:
+            while True:
+                b = r.read(1 << 20)
+                if not b: break
+                f.write(b); h.update(b); UPD_STATE["got"] += len(b)
+        if size and UPD_STATE["got"] != size: raise RuntimeError("the download stopped early: try again")
+        if sha and h.hexdigest() != sha: raise RuntimeError("the download does not match the release (checksum): try again")
+        os.replace(part, dst); part = None
+        if any(j.running() for j in JOBS.values()): raise RuntimeError("a job started meanwhile: install when it has finished")
+        log = os.path.join(UPD_DIR, "install.log"); UPD_STATE.update(phase="install")
+        if mode == "windows":
+            # a hidden PowerShell waits until this app has closed, so the installer never replaces files still in use
+            env = dict(os.environ, U1_UPD_EXE=dst, U1_UPD_LOG=log)
+            ps = (f"Wait-Process -Id {os.getpid()} -Timeout 120 -ErrorAction SilentlyContinue; "
+                  "& $env:U1_UPD_EXE /SILENT /SUPPRESSMSGBOXES /NORESTART \"/LOG=$env:U1_UPD_LOG\"")
+            subprocess.Popen(["powershell.exe", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", ps], env=env, close_fds=True,
+                             creationflags=subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP)
+        else:
+            gpu = "yes" if importlib.util.find_spec("torch") else "no"   # as it was: no new 3 GB download, none dropped
+            sh = ('sleep 2; d=$(mktemp -d) && tar -xzf "$1" -C "$d" && bash "$d"/*/install.sh --prefix "$2" --gpu "$3" --no-shortcut; '
+                  'rm -rf "$d"; exec "$2/u1-scan-studio"')
+            subprocess.Popen(["bash", "-c", sh, "u1-update", dst, u1paths.ROOT, gpu], stdin=subprocess.DEVNULL,
+                             stdout=open(log, "w"), stderr=subprocess.STDOUT, start_new_session=True, close_fds=True)
+        threading.Timer(1.0, lambda: os._exit(0)).start()   # the installer replaces this program: close the app (the page sees "install" first)
+    except Exception as e:
+        if part:
+            try: os.remove(part)
+            except Exception: pass
+        UPD_STATE.update(phase="error", msg=str(e)[:300])
+
+@app.post("/api/version/install")
+def version_install():
+    mode = _install_mode()
+    if not mode: raise HTTPException(400, "this copy updates from the release page")
+    if UPD_STATE.get("phase") in ("download", "install"): return dict(UPD_STATE)
+    busy = [j for j in JOBS.values() if j.running()]
+    if busy: raise HTTPException(409, f"a {busy[0].kind} job is running: install the update when it has finished")
+    UPD_STATE.clear(); UPD_STATE.update(phase="download", got=0, total=0)
+    threading.Thread(target=_upd_run, args=(mode,), daemon=True).start(); return dict(UPD_STATE)
+
+@app.get("/api/version/install")
+def version_install_state():
+    return dict(UPD_STATE)
 
 @app.get("/api/printer")
 def printer_get():
@@ -465,17 +558,24 @@ def final_dir(sd):
     c = [d for d in glob.glob(os.path.join(sd, "neus_p[0-9]")) if os.path.isdir(d)]
     return os.path.basename(max(c, key=os.path.getmtime)) if c else None
 
+def repair_source(sd, d):
+    """the model that the repaired model <d> was made from (tools/repair_mesh.py), if it is still there"""
+    try: src = json.load(open(os.path.join(sd, d or "", "repair.json")))["source"]
+    except (OSError, ValueError, KeyError): return None
+    return src if os.path.exists(os.path.join(sd, src, "mesh_clean.ply")) else None
+
 def recon_dirs(sd):
     """reconstructions, the current model first, then earlier versions newest first (2026-11-20: rebuilding keeps
     the previous model as <dir>_prev<date>)"""
-    out = []; fin = final_dir(sd)
+    out = []; fin = final_dir(sd); before = []
+    while (s := repair_source(sd, before[-1] if before else fin)) and s not in before: before.append(s)
     for d in glob.glob(os.path.join(sd, "neus*")):
         if not os.path.isdir(d): continue
         b = os.path.basename(d); rp = os.path.join(d, "report.json"); r = json.load(open(rp)) if os.path.exists(rp) else {}
         meshes = [os.path.basename(m) for m in glob.glob(os.path.join(d, "mesh*.ply")) if "view" not in m and not m.endswith(".tmp.ply")]
         if not meshes: continue
-        cur = b == fin; prev = "_prev" in b or "before" in b
-        label = "current model" if cur else ("earlier version" if prev else "other run") + f" · {time.strftime('%d %b %H:%M', time.localtime(os.path.getmtime(d)))}"
+        cur = b == fin; prev = "_prev" in b or "before" in b; fixed = os.path.exists(os.path.join(d, "repair.json"))
+        label = ("repaired model" if fixed else "current model") if cur else ("earlier repair" if fixed else "before the repair" if b in before else "earlier version" if prev else "other run") + f" · {time.strftime('%d %b %H:%M', time.localtime(os.path.getmtime(d)))}"
         out.append(dict(dir=b, psnr=r.get("heldout_psnr"), extent=r.get("extent_mm"), faces=r.get("faces"), meshes=meshes, current=cur, earlier=prev, label=label,
                         images=[os.path.basename(m) for m in glob.glob(os.path.join(d, "*.png"))], mtime=os.path.getmtime(d)))
     out.sort(key=lambda r: (not r["current"], -r["mtime"]))
@@ -558,6 +658,32 @@ def scan_detail(name: str):
     return dict(name=name, plan=plan, stations=stations, strokes=len(strokes) if isinstance(strokes, list) else None,
                 recons=recon_dirs(sd), process=proc, images=imgs, movement=movement_summary(proc), warnings=warn[-12:],
                 minutes=proc.get("minutes") if proc else None)
+
+@app.delete("/api/scans/{name}")
+def scan_delete(name: str, version: str = ""):
+    """delete a scan for good (photos, poses, models), or with version= only that model (a neus* folder); the app asks first"""
+    sd = safe(name)
+    if os.path.dirname(sd) != SCANS or os.path.basename(sd) != name or name.startswith("."): raise HTTPException(400, "bad scan name")
+    if not os.path.isdir(sd) or os.path.islink(sd): raise HTTPException(404, "no such scan")
+    if any(j.running() and os.path.basename(j.root or "") == name for j in list(JOBS.values())) or (PIPE.get(name) or {}).get("job"):
+        raise HTTPException(409, "a job is still working on this scan: stop it or wait until it is done")
+    if name in MODEL_BUSY: raise HTTPException(409, "the model files are being prepared: try again in a moment")
+    if version and version not in [r["dir"] for r in recon_dirs(sd)]: raise HTTPException(404, "no such model")
+    current = bool(version) and version == final_dir(sd); back = repair_source(sd, version) if current else None
+    tmp = os.path.join(SCANS, f".deleted_{time.time_ns()}")   # rename first: all or nothing when Windows holds a file open
+    try: os.rename(os.path.join(sd, version) if version else sd, tmp)
+    except OSError as e: raise HTTPException(409, f"not deleted, a file is in use ({e.strerror}): close programs that show this scan")
+    if back:   # a repaired model: the one it was made from is the current model again
+        pj = os.path.join(sd, "process.json"); p = json.load(open(pj)) if os.path.exists(pj) else {}
+        json.dump(dict(p, final=back), open(pj + ".part", "w"), indent=1); os.replace(pj + ".part", pj)
+    elif current:   # its report and exported files go with it
+        for f in ("process.json", "model_source.json"):
+            if os.path.exists(os.path.join(sd, f)): os.remove(os.path.join(sd, f))
+        shutil.rmtree(os.path.join(sd, "model"), ignore_errors=True)
+    if not version: PIPE.pop(name, None)
+    shutil.rmtree(tmp, ignore_errors=True)
+    if os.path.exists(tmp): raise HTTPException(500, f"removed from the list, but some files are left in {tmp}")
+    return {}
 
 def scan_warning(line):
     """tt_scan warning line -> {text, image}; clearance warnings get a plain sentence"""
@@ -684,7 +810,7 @@ class Job:
                 break
             else: time.sleep(0.2)
         f.close(); s.rc = s.p.returncode; s.t1 = time.time()
-        if s.kind == "process" and s.rc == 0 and s.root: after_process(s.root)
+        if s.kind in ("process", "repair") and s.rc == 0 and s.root: after_process(s.root)
         if s.kind == "camera" and s.rc == 0: reload_camera()
         if s.kind == "library" and s.rc == 0 and s.root and STATUS.get("head") is not None:
             try:   # record what the backgrounds show: the picked head and the disc colours (process_scan.pick_library)
@@ -740,20 +866,25 @@ class Job:
             eta = None if s.rc is not None or frac < 0.05 else round(el / frac * (1 - frac))
             return dict(phase=ph, frac=round(min(frac, 0.99 if s.rc is None else 1.0), 3), eta=eta, el=round(el))
         if s.kind == "process":
-            steps = [l[len("## step: "):] for _, l in M if l.startswith("## step: ")]
+            steps = [l[len("## step: "):] for _, l in M if l.startswith("## step: ")]; last = steps[-1] if steps else ""
+            nice = next((v for k, v in STEP_TEXT.items() if last.startswith(k)), last or "Starting")
             acc = 0.0; frac = 0.0
             for i, stp in enumerate(steps):
                 w = next((v for k, v in PROC_WEIGHTS.items() if stp.startswith(k)), 0.05)
                 if i < len(steps) - 1: acc += w; continue
                 part = 0.5; its = [l for _, l in M if l.startswith("it ")]
-                if stp.startswith("reconstruct") and its:
+                if stp.startswith("reconstruct"):
+                    part = 0.1   # until the first iteration line; no time left yet either
                     try: part = 0.3 + 0.7 * int(its[-1].split()[1]) / max(1, s.iters)
-                    except ValueError: pass
+                    except (IndexError, ValueError): pass
                 frac = acc + w * part
             frac = min(0.99 if s.rc is None else 1.0, frac / max(1e-6, PROC_TOTAL(steps))); eta = None
-            if s.rc is None and frac > 0.08: eta = round(el / frac * (1 - frac))
-            nice = next((v for k, v in STEP_TEXT.items() if steps and steps[-1].startswith(k)), steps[-1] if steps else "Starting")
+            if s.rc is None and frac > 0.08 and part != 0.1: eta = round(el / frac * (1 - frac))
             return dict(phase=nice, frac=round(frac, 3), eta=eta, el=round(el))
+        if s.kind == "repair":
+            last = next((l[len("## step: "):] for _, l in reversed(M) if l.startswith("## step: ")), "")
+            ph, fr = {"looking for faults": ("Looking for faults", 0.1), "repairing": ("Repairing", 0.3), "colors": ("Closing the mesh, colors", 0.6), "pictures": ("Pictures", 0.9)}.get(last, ("Starting", 0.0))
+            return dict(phase=ph, frac=fr if s.rc is None else 1.0, eta=None, el=round(el))
         return dict(phase=s.kind, frac=0.0, eta=None, el=round(el))
     def brief(s):
         try: pr = s.progress()
@@ -780,13 +911,13 @@ EST_STATION_S = {"quick": 75, "standard": 150, "fine": 190}   # capture seconds 
 # user: "the text after starting background record says about 30 minutes left. when the button before said 20": the
 # library used the scan default of 150 s per angle until the first angle was measured)
 LIB_EST_MIN = 20
-# processing time shares (cup/owl benchmarks 2026-11-18): build, carve, reconstruct, bake + re-carve, mesh, trim
-PROC_WEIGHTS = {"build": 0.06, "carve": 0.06, "reconstruct pass 1": 0.55, "bake": 0.04, "reconstruct pass 2": 0.3, "mesh": 0.2, "trim": 0.03}
+# processing time shares (cup/owl benchmarks 2026-11-18): build, carve, reconstruct, bake + re-carve, mesh, trim, repair
+PROC_WEIGHTS = {"build": 0.06, "carve": 0.06, "reconstruct pass 1": 0.55, "bake": 0.04, "reconstruct pass 2": 0.3, "mesh": 0.2, "trim": 0.03, "repair": 0.05}
 # 2026-11-20: processing is ONE pass by default (the movement corrections are learned in it; process_scan --passes 2
 # brings the bake + second pass back), so pass 2 / bake only count when they show up in the log (PROC_TOTAL)
 STEP_TEXT = {"build": "Preparing the photos", "carve": "Rough shape", "reconstruct pass 1": "Building the surface",
              "bake": "Correcting for object movement", "reconstruct pass 2": "Refining the surface", "mesh": "Making the mesh and colors",
-             "trim": "Removing the disc"}
+             "trim": "Removing the disc", "repair": "Repairing hidden places"}
 def PROC_TOTAL(steps):   # the expected total so far: a pass 2 only shows up once the movement check asks for it
     return sum(PROC_WEIGHTS.values()) - (0 if any(x.startswith("reconstruct pass 2") or x.startswith("bake") for x in steps) else PROC_WEIGHTS["bake"] + PROC_WEIGHTS["reconstruct pass 2"])
 PY = sys.executable.replace("pythonw.exe", "python.exe")   # jobs run under python.exe (CREATE_NO_WINDOW: no console)
@@ -815,6 +946,18 @@ def process_cmd(root, det, o=None):
         if o.get(k) not in (None, ""): cmd += ["--" + k, str(t(float(o[k])))]
     if o.get("skip_carve"): cmd += ["--skip-carve"]
     return cmd, {"U1_CAMERA": u1paths.cam_file(), "U1_TT_LIGHT": "1"}
+
+def repair_cmd(root, o):
+    """tools/repair_mesh.py on one model; o["marks"]: painted places [[x, y, z, radius mm], ...], none: automatic"""
+    src = str(o.get("src") or final_dir(root) or "")
+    if not any(r["dir"] == src and "mesh_clean.ply" in r["meshes"] for r in recon_dirs(root)): raise HTTPException(404, "no such model")
+    cmd = [PY, "-u", os.path.join(TOOLS, "repair_mesh.py"), root, "--src", src]
+    if o.get("marks"):
+        try: M = np.array(o["marks"], float)
+        except (ValueError, TypeError): raise HTTPException(400, "bad marks")
+        if M.ndim != 2 or M.shape[1] != 4 or len(M) > 20000 or not np.isfinite(M).all() or M[:, 3].min() <= 0 or M[:, 3].max() > 50: raise HTTPException(400, "bad marks")
+        f = os.path.join(root, "repair_marks.json"); json.dump(M.round(2).tolist(), open(f, "w")); cmd += ["--marks", f]
+    return cmd
 
 # ------------------------------------------------------------------ guided flow (2026-11-18, user: "more streamlined,
 # more approachable"): scan -> reference pass only if no empty-table library covers the scan's heights (the user is
@@ -1163,13 +1306,27 @@ def kit_file(fname: str):
 @app.get("/api/export/{name}")
 def export_mesh(name: str, fmt: str = "stl", colours: int = 4):
     """the final mesh as STL / OBJ / PLY, from the scan's model folder; 3mf: a Snapmaker Orca project with the model
-    painted in up to 4 colour groups (tools/colour3mf.py, made on first request, redone when the model changes)"""
-    if fmt not in ("stl", "obj", "ply", "3mf"): raise HTTPException(400, "fmt: stl, obj, ply or 3mf")
+    painted in up to 4 colour groups (tools/colour3mf.py, made on first request, redone when the model changes);
+    cad: a small closed STL (tools/cad_export.py)"""
+    if fmt not in ("stl", "obj", "ply", "3mf", "cad"): raise HTTPException(400, "fmt: stl, obj, ply, 3mf or cad")
     md = model_folder(name)
+    if fmt == "cad":
+        f = cad_stl(name, md); return FileResponse(f, filename=os.path.basename(f))
     if fmt == "3mf":   # colours=1: one filament (the same project, unpainted)
         f = colour_3mf(name, md, 1 if colours == 1 else 4)
         return FileResponse(f, filename=os.path.basename(f))
     return FileResponse(os.path.join(md, f"{name}.{fmt}"), filename=f"{name}.{fmt}")
+
+CAD_LOCK = threading.Lock()
+def cad_stl(name, md):
+    """<model>/<name>_cad.stl, newer than the model's PLY and the exporter, or made now (~1 s)"""
+    import cad_export
+    ply = os.path.join(md, f"{name}.ply"); out = os.path.join(md, f"{name}_cad.stl")
+    with CAD_LOCK:
+        if not os.path.exists(out) or os.path.getmtime(out) < max(os.path.getmtime(ply), os.path.getmtime(cad_export.__file__)):
+            try: cad_export.export(ply, out)
+            except ValueError as e: raise HTTPException(409, str(e))
+    return out
 
 C3MF_LOCK = {}; C3MF_BG = set()
 def c3mf_path(md, name, k): return os.path.join(md, f"{name}_colour.3mf" if k > 1 else f"{name}_1colour.3mf")
@@ -1235,7 +1392,7 @@ def open_orca(name: str, req: Request, colours: int = 4):
     link = "snapmaker-orca://open?file=" + q(url, safe="")
     try:
         if os.name == "nt": os.startfile(link)
-        else: subprocess.Popen(["xdg-open", link], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        else: subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", link], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except OSError: raise HTTPException(409, "Snapmaker Orca is not installed (or does not handle snapmaker-orca:// links)")
     return dict(link=link)
 
@@ -1309,16 +1466,16 @@ def gpu_check():
     if os.environ.get("U1_TEST_NO_GPU"):   # tests: the no-GPU path on a PC that has one
         GPU.update(ok=False, why="no NVIDIA graphics card with CUDA found", checked=True); return
     try:
-        r = subprocess.run([recon_python(), "-c", "import torch\nok = torch.cuda.is_available()\nprint('GPU', torch.cuda.get_device_name(0) if ok else '-')\nimport skimage, trimesh, pymeshlab\nprint('LIBS ok')\nimport triton\nprint('TRITON ok')"],
+        r = subprocess.run([recon_python(), "-c", "import sys, runpy\nrunpy.run_path(sys.argv[1], run_name='__main__')\nimport skimage, trimesh, pymeshlab\nprint('LIBS ok')\nimport triton\nprint('TRITON ok')", os.path.join(TOOLS, "gpu.py")],
                            capture_output=True, text=True, timeout=180, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         out = r.stdout + r.stderr; name = next((l[4:].strip() for l in out.splitlines() if l.startswith("GPU ")), "")
         if "No module named 'torch'" in out:   # no PyTorch: no NVIDIA card, or installed without model building
-            nv = shutil.which("nvidia-smi") or os.path.exists(os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "nvidia-smi.exe")) \
-                 or (os.name != "nt" and os.path.exists("/dev/kfd"))   # Linux: an AMD card with ROCm (setup.sh, issue #5)
+            nv = sys.platform == "darwin" or shutil.which("nvidia-smi") or os.path.exists(os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "nvidia-smi.exe")) \
+                 or (sys.platform.startswith("linux") and os.path.exists("/dev/kfd"))   # Linux: an AMD card with ROCm (setup.sh, issue #5)
             GPU.update(ok=False, why=("model building is not installed on this PC: Start menu > U1 Scan Studio > Repair or add model building" if os.name == "nt"
-                                      else "model building is not installed on this PC: run ./setup.sh --gpu yes in the app folder") if nv
+                                      else "model building is not installed on this PC: run " + ("./setup_mac.sh" if sys.platform == "darwin" else "./setup.sh --gpu yes") + " in the app folder") if nv
                        else "no NVIDIA graphics card found" + ("" if os.name == "nt" else " (or AMD card with ROCm)"))
-        elif name in ("", "-"): GPU.update(ok=False, why="no NVIDIA graphics card with CUDA found" + ("" if os.name == "nt" else " (or AMD card with ROCm)"))
+        elif name in ("", "-"): GPU.update(ok=False, why="no NVIDIA graphics card with CUDA found" + (" (or AMD card with ROCm)" if sys.platform.startswith("linux") else ""))
         elif "LIBS ok" not in out: GPU.update(ok=False, name=name, why="model-building components incomplete: " + (out.strip().splitlines() or ["?"])[-1][:160])
         else: GPU.update(ok=True, name=name, why="", slow="TRITON ok" not in out)   # no triton: eager PyTorch (surface_recon), ~6x slower
     except Exception as e: GPU.update(ok=False, why=f"check failed: {str(e)[:120]}")
@@ -1406,6 +1563,7 @@ async def job_start(req: Request):
         det = o.get("detail") or "standard"   # processing preset (process_scan.py DETAIL)
         if det not in ("quick", "standard", "fine"): raise HTTPException(400, "detail: quick, standard or fine")
         cmd, env = process_cmd(root, det, o)
+    elif kind == "repair": cmd, env = repair_cmd(root, o), {}
     else: raise HTTPException(400, "unknown job kind")
     kept = keep_previous(root) if kind == "process" else []   # a rebuild keeps the previous model as an earlier version
     b = start_job(kind, cmd, root, printer, env, o); JOBS[b["id"]].kept = kept; b["kept"] = kept
