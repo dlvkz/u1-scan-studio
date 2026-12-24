@@ -10,6 +10,7 @@
   live logs; a scan stops only between strokes (STOP file), processing is terminated (its own process tree only).
 Printer motion only ever comes from the existing tools (their safety checks); the app has no jog/home buttons."""
 import os, sys, json, time, glob, threading, subprocess, collections, urllib.request, urllib.parse, re, shutil
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")   # 2026-12-24 (issue #4): NumPy 2.2.6's OpenBLAS 0.3.29 crashes (access violation) or hangs when several of our threads multiply at once (cam.project in the 8 clearance threads: here 2 crashes + 1 hang in 3 runs at the warp grid size); one BLAS thread per call avoids it. Before numpy; the jobs inherit it
 import numpy as np, cv2
 from fastapi import FastAPI, Request, HTTPException, Body
 from fastapi.responses import FileResponse, JSONResponse, Response

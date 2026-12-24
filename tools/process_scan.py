@@ -22,6 +22,7 @@ exporting a scan to build it on a PC with an NVIDIA GPU (the other PC then needs
 usage: python process_scan.py <root> [--detail standard] [--passes N] [--skip-carve] [--moved-mm 1.5] [--moved-deg 1.0] [--build-only] [--no-repair]
 --no-repair (or U1_NO_REPAIR=1): step 6 is skipped (benchmarks against builds before the repair step)"""
 import os, sys, json, subprocess, time
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")   # 2026-12-24 (issue #4): NumPy 2.2.6's OpenBLAS 0.3.29 crashes (access violation) or hangs when several of our threads multiply at once (cam.project in the 8 clearance threads: here 2 crashes + 1 hang in 3 runs at the warp grid size); one BLAS thread per call avoids it. Before numpy; the jobs inherit it
 import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 PY = os.path.join(HERE, "..", ".venv_recon", *(("Scripts", "python.exe") if os.name == "nt" else ("bin", "python")))
