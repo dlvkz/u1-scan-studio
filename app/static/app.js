@@ -1299,6 +1299,15 @@ function renderPrinter() {
   // a manual address: its check result
   $("#kPrnInfo").innerHTML = PRNCHK ? prnSummary(PRNCHK) : "";
   $("#kPrnCard").classList.toggle("done", ok);
+  // the camera path: detected, or chosen (stock firmware with Bespok3d's camera plugin: detected as stock, Fast works)
+  const cs = $("#kCamSel"); $("#kCamMode").classList.toggle("hidden", !ok);
+  if (ok) {
+    if (document.activeElement !== cs && !camBusy) cs.value = PRN.camera_choice || "";
+    cs.disabled = camBusy;
+    $("#kCamState").textContent = camBusy ? "Checking the camera…" : PRN.camera === "extended"
+      ? ["Live video", PRN.local_rec ? "sweeps recorded on the printer" : "sweeps over the network (no SSH login)", PRN.camera_control ? "exposure brackets" : "no exposure brackets"].join(" · ")
+      : PRN.camera === "stock" ? "Snapshots, about 5 per second" : PRN.camera_checked ? "Camera not answering" : "";
+  }
   const man = !$("#kManual").classList.contains("hidden"), c = $("#kConnect");
   c.disabled = prnBusy || !bareHost($("#kHost").value); c.textContent = prnBusy && prnTrying === bareHost($("#kHost").value) ? "Checking…" : "Connect";
   $("#kManBtn").classList.toggle("hidden", man);
@@ -1328,6 +1337,12 @@ async function prnConnect(host) {
   } catch (e) { PRNCHK = { host, reachable: false, error: e.message }; }
   prnBusy = false; prnTrying = ""; renderPrinter(); kitTick();
 }
+let camBusy = false;
+$("#kCamSel").onchange = async (e) => {
+  const mode = e.target.value; e.target.blur(); camBusy = true; renderPrinter();
+  try { PRN = await post("/api/printer/camera", { mode }); } catch (err) { toast(err.message, 6000); }
+  camBusy = false; renderPrinter();
+};
 $("#kFind").onclick = (e) => { e.stopPropagation(); PRNCHK = null; prnSearch(); };
 $("#kFound").addEventListener("click", (e) => {
   if (e.target.closest("button[data-menu]")) { PRNMENU = !PRNMENU; renderPrinter(); return; }

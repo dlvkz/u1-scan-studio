@@ -10,7 +10,7 @@
   original values to data/camera_restore.json BEFORE changing anything and always restores them (print monitoring
   depends on the camera); restore_pending() repairs a crashed run.
 All times are time.perf_counter() seconds. Host: env U1_HOST, else the app's settings.json (u1paths); tests use a mock."""
-import os, sys, json, time, threading, queue, http.client, urllib.request, urllib.parse
+import os, sys, json, time, threading, queue, http.client, urllib.request, urllib.parse, urllib.error
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import u1paths
@@ -289,16 +289,29 @@ def stock_wake(force=False):
     if ok: _wake[0] = time.time()
     return ok
 
+def _control_list(timeout=4):
+    req = urllib.request.Request(HOST + "/webcam/control", data=json.dumps({"jsonrpc": "2.0", "id": 0, "method": "list"}).encode(),
+                                 headers={"Content-Type": "application/json"})
+    return "result" in json.load(urllib.request.urlopen(req, timeout=timeout))
+
 def control_ok(timeout=4):
     """the extended firmware's camera control (JSON-RPC /webcam/control, exposure brackets and the printer-side recording's
     gain lock) answers. 2026-12-23 (GitHub issue #5): stock firmware 2.0.0 serves /webcam/snapshot.jpg too (only while
     its camera service is awake) but answers /webcam/control with HTTP 503 "Control not available"; the snapshot alone
     classified it "extended" and every sweep died on the 503."""
-    try:
-        req = urllib.request.Request(HOST + "/webcam/control", data=json.dumps({"jsonrpc": "2.0", "id": 0, "method": "list"}).encode(),
-                                     headers={"Content-Type": "application/json"})
-        return "result" in json.load(urllib.request.urlopen(req, timeout=timeout))
+    try: return _control_list(timeout)
     except Exception: return False
+
+def has_control():
+    """exposure brackets are possible. Not the same as camera_mode() == "extended": Bespok3d's Camera HW Accel plugin puts
+    the extended firmware's camera (snapshot, WebRTC, capture socket) on the stock firmware, but without /webcam/control
+    (503). Chosen in Setup ("Fast") it scans like the extended firmware, only without brackets."""
+    if camera_mode() != "extended": return False
+    for k in range(3):   # a Wi-Fi hiccup must not cost a scan its brackets; an HTTP error is an answer: no control
+        try: return _control_list()
+        except urllib.error.HTTPError: return False
+        except Exception: time.sleep(1)
+    return False
 
 def detect_camera():
     """which camera path this printer offers: 'extended' (snapshot + camera control), 'stock' or None"""

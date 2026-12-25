@@ -33,6 +33,7 @@ def main():
     park = (float(a[a.index("--park") + 1]), float(a[a.index("--park") + 2])) if "--park" in a else (135.0, 250.0)
     zsafe = arg(a, "--zmin-safe", 50.0); settle = arg(a, "--settle", 0.45)
     mults = [float(x) for x in arg(a, "--brackets", "").split(",") if x]
+    if mults and not u1io.has_control(): mults = []   # Bespok3d's camera on the stock firmware records, but has no exposure control
     fz = 60.0 * min(30.0, max(1.0, arg(a, "--zspeed", 30.0))); gap = arg(a, "--brackets-gap", GAP)
     u1io.require_idle(); th = u1io.toolhead()
     if th["homed_axes"] != "xyz": sys.exit("not homed")

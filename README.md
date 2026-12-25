@@ -122,6 +122,10 @@ Both scan and build the same models.
 
 The app detects the firmware by itself.
 
+**Stock firmware with [Bespok3d](https://bespok3d.app/):** its *Camera HW Accel* plugin gives the stock firmware the same
+hardware-accelerated camera. Choose *Camera: Fast* in Setup, step 1: live video, and with SSH on (root access on the printer) the
+faster sweeps. The plugin has no exposure control, so no exposure brackets. Keep its resolution at 1080p.
+
 ## Install
 
 Downloads are on the [Releases](https://github.com/dlvkz/u1-scan-studio/releases) page.

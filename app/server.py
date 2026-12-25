@@ -60,7 +60,7 @@ def _poll():
                       filename=r["print_stats"].get("filename") or "", progress=round((r.get("virtual_sdcard") or {}).get("progress", 0), 4),
                       print_duration=round(r["print_stats"].get("print_duration") or 0))
             globals().get("kit_watch", lambda _s: None)(st)   # defined further down (the poll thread starts first)
-            if st["print_state"] in ("printing", "paused") or CAMERA.get("mode") != "extended": STATUS.pop("camera", None)
+            if st["print_state"] in ("printing", "paused") or not CAMERA.get("control"): STATUS.pop("camera", None)
             elif time.time() - tcam > 5:
                 try: STATUS["camera"] = cc.get(["exposure", "analogue_gain"]); tcam = time.time()
                 except Exception: pass
@@ -80,14 +80,19 @@ def _poll():
 # Printer-side recording (capture_local_step.py, the default sweep: 30 fps on the printer, frames fetched over SSH)
 # needs the extended firmware's capture socket AND an SSH login (root / snapmaker by default, U1_SSH_USER/U1_SSH_PASS);
 # without either, sweeps take HTTP snapshots (capture_step_sweep.py): slower, any firmware.
-CAMERA = dict(mode=None, t=0.0, busy=False, local_rec=False)
+# 2026-12-25: Bespok3d's Camera HW Accel plugin serves the same /webcam and capture socket on the STOCK firmware, but no
+# /webcam/control, so the detection says "stock". Setup's Camera choice (settings.json camera_mode: "" = automatic,
+# "extended" = fast, "stock") overrides it; exposure control is checked separately (CAMERA["control"], u1io.has_control).
+CAMERA = dict(mode=None, t=0.0, busy=False, local_rec=False, control=False)
 def ssh_ok():
     try:
         import paramiko
         c = paramiko.SSHClient(); c.set_missing_host_key_policy(paramiko.AutoAddPolicy())
         c.connect(u1io.HOST.split("//")[-1].split(":")[0], username=os.environ.get("U1_SSH_USER", "root"), password=os.environ.get("U1_SSH_PASS", "snapmaker"),
                   timeout=6, allow_agent=False, look_for_keys=False, banner_timeout=6, auth_timeout=6)
-        _, o, _ = c.exec_command("test -S /tmp/capture-mipi-mjpeg.sock && echo yes", timeout=6); ok = o.read().strip() == b"yes"; c.close(); return ok
+        _, o, _ = c.exec_command("test -S /tmp/capture-mipi-mjpeg.sock && echo yes", timeout=6); ok = o.read().strip() == b"yes"
+        if ok: c.open_sftp().close()   # the recorder is copied over and its frames fetched by SFTP: not every SSH server has it
+        c.close(); return ok
     except Exception: return False
 def camera_detect():
     if CAMERA["busy"] or not u1io.HOST: return
@@ -95,7 +100,8 @@ def camera_detect():
     try:
         forced = u1paths.settings().get("camera_mode") or ""
         m = forced if forced in ("extended", "stock") else u1io.detect_camera()
-        CAMERA.update(mode=m, t=time.time(), local_rec=bool(m == "extended" and ssh_ok())); u1io.CAMERA_MODE = m or ""
+        u1io.CAMERA_MODE = m or ""
+        CAMERA.update(mode=m, t=time.time(), local_rec=bool(m == "extended" and ssh_ok()), control=u1io.has_control() if m else False)
         if m: os.environ["U1_CAMERA_MODE"] = m
         else: os.environ.pop("U1_CAMERA_MODE", None)
     finally: CAMERA["busy"] = False
@@ -104,7 +110,7 @@ PENDING_UNTIL = [time.time() + 15]   # set_host / the app's start: "connecting" 
 u1io.AUTO_LIGHT = True   # every camera picture the app takes: the chamber light on first (u1io.light_on)
 def set_host(h):
     u1io._light[0] = 0.0; u1io.HOST = h; os.environ["U1_HOST"] = h; u1io.CAMERA_MODE = ""; os.environ.pop("U1_CAMERA_MODE", None)
-    CAMERA.update(mode=None, t=0.0); STATUS.clear(); STATUS.update(ok=False, err="connecting", pending=True, t=time.time())
+    CAMERA.update(mode=None, t=0.0, local_rec=False, control=False); STATUS.clear(); STATUS.update(ok=False, err="connecting", pending=True, t=time.time())
     PENDING_UNTIL[0] = time.time() + 15
 
 def _get_json(url, timeout=3):
@@ -292,6 +298,7 @@ def printer_get():
     """the configured printer and what the app found there"""
     h = u1io.HOST
     return dict(host=h, configured=bool(h), camera=CAMERA.get("mode"), camera_checked=CAMERA.get("t", 0) > 0, local_rec=CAMERA.get("local_rec"),
+                camera_choice=u1paths.settings().get("camera_mode") or "", camera_control=CAMERA.get("control"),
                 status_ok=bool(STATUS.get("ok")), data_dir=u1paths.DATA)
 
 @app.post("/api/printer/check")
@@ -315,6 +322,25 @@ def printer_set(b: dict = Body(default={})):
     u1paths.save_settings(printer_host=h); set_host(h)
     threading.Thread(target=camera_detect, daemon=True).start()
     return dict(host=h)
+
+@app.post("/api/printer/camera")
+def printer_camera(b: dict = Body(default={})):
+    """which camera path to use: "" (automatic), "extended" (fast: hardware-accelerated /webcam, also on the stock firmware
+    with Bespok3d's camera plugin) or "stock" (Snapmaker's camera service). "extended" is only saved when /webcam answers"""
+    m = b.get("mode") or ""
+    if m not in ("", "extended", "stock"): raise HTTPException(400, "mode: extended, stock or empty (automatic)")
+    if not u1io.HOST: raise HTTPException(400, "no printer set up")
+    if any(j.running() and j.printer for j in JOBS.values()): raise HTTPException(409, "a scan is running")
+    if m == "extended":
+        d = next((d for d in (u1io._get("/webcam/snapshot.jpg", 10) for _ in range(2)) if u1io.jpeg_ok(d)), None)
+        if d is None: raise HTTPException(409, "no hardware-accelerated camera at /webcam on this printer")
+        im = cv2.imdecode(np.frombuffer(d, np.uint8), cv2.IMREAD_COLOR)
+        if im is None or im.shape[:2] != (1080, 1920):   # the camera model is for 1920x1080
+            raise HTTPException(409, "the camera must run at 1080p" + (f" (now {im.shape[1]}x{im.shape[0]})" if im is not None else ""))
+    t0 = time.time()
+    while CAMERA["busy"] and time.time() - t0 < 30: time.sleep(0.1)   # a detection with the old choice is still running
+    u1paths.save_settings(camera_mode=m); u1io.CAMERA_MODE = ""; camera_detect()
+    return printer_get()
 
 @app.get("/api/printer/discover")
 def printer_discover():
