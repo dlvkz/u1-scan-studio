@@ -231,7 +231,7 @@ def ssh():
 # Two ways to the same sensor settings: the extended firmware's /webcam/control (JSON-RPC), or, where that is missing, the
 # v4l2-ctl it runs itself, over SSH. Stock firmware with Bespok3d's Camera HW Accel plugin needs the second: the plugin
 # brings control-v4l2.py along but starts it only with a "camera-controls" plugin, which is not published (2026-12-25).
-# v4l2-ctl is part of the stock firmware.
+# v4l2-ctl itself was in /usr/bin on the U1 with Bespok3d this was written for; control-v4l2.py expects it there as well.
 V4L2_DEV = "/dev/v4l-subdev2"   # the MIPI camera's sensor, as in the extended firmware's and Bespok3d's init scripts
 def _v4l2(args):
     _, o, e = ssh().exec_command(f"v4l2-ctl -d {V4L2_DEV} {args}", timeout=10)
