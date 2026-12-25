@@ -291,7 +291,7 @@ def main():
     if detail not in CAPTURE: raise SystemExit(f"--detail: one of {', '.join(CAPTURE)}")
     CAP = CAPTURE[detail]; n_st = opt("--stations", CAP["stations"]); per = opt("--per", CAP["per"])
     br = opt("--brackets", CAP["brackets"]); br = "" if br in ("none", "0", "off") else br
-    if br and not u1io.has_control():   # exposure brackets need the camera control (extended firmware)
+    if br and not u1io.has_control():   # exposure brackets need the camera control
         print("no exposure control on this camera: no exposure brackets", flush=True); br = ""
     global Z_TOP, Z_END, Z_STEP
     plan = os.path.join(root, "plan.json")

@@ -6,7 +6,7 @@
   pos_at(t) gives the toolhead/bed position at any PC time.
 - Frame time -> motion: a frame received at t shows the scene at t - latency (measured by sync_calib.py, saved in
   data/stream_sync.json).
-- CameraControl + exposure_override(): JSON-RPC on /webcam/control (list/get/set/reset). The override saves the
+- CameraControl + exposure_override(): JSON-RPC on /webcam/control (list/get/set), or v4l2-ctl over SSH. The override saves the
   original values to data/camera_restore.json BEFORE changing anything and always restores them (print monitoring
   depends on the camera); restore_pending() repairs a crashed run.
 All times are time.perf_counter() seconds. Host: env U1_HOST, else the app's settings.json (u1paths); tests use a mock."""
@@ -209,13 +209,71 @@ def delays():
     if not os.path.exists(SYNC_FILE): return None
     d = json.load(open(SYNC_FILE)); return d if "D_z" in d else None
 
+# ---------------------------------------------------------------- SSH (printer-side recording, exposure control)
+def ssh_connect(timeout=15):
+    """a new SSH connection to the printer (env U1_SSH_USER / U1_SSH_PASS, default root / snapmaker)"""
+    import paramiko
+    c = paramiko.SSHClient(); c.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    c.connect(HOST.split("//")[-1].split(":")[0], username=os.environ.get("U1_SSH_USER", "root"), password=os.environ.get("U1_SSH_PASS", "snapmaker"),
+              timeout=timeout, allow_agent=False, look_for_keys=False, banner_timeout=timeout, auth_timeout=timeout)
+    return c
+
+_ssh = [None, None]; _ssh_lock = threading.Lock()   # (host, connection)
+def ssh():
+    """one SSH connection, reused while it is alive (a connect costs ~1 s over Wi-Fi)."""
+    with _ssh_lock:
+        h, c = _ssh; t = c.get_transport() if c is not None else None
+        if h == HOST and t is not None and t.is_active(): return c
+        if c is not None: c.close()
+        _ssh[:] = [HOST, ssh_connect()]; return _ssh[1]
+
 # ---------------------------------------------------------------- camera controls
+# Two ways to the same sensor settings: the extended firmware's /webcam/control (JSON-RPC), or, where that is missing, the
+# v4l2-ctl it runs itself, over SSH. Stock firmware with Bespok3d's Camera HW Accel plugin needs the second: the plugin
+# brings control-v4l2.py along but starts it only with a "camera-controls" plugin, which is not published (2026-12-25).
+# v4l2-ctl is part of the stock firmware.
+V4L2_DEV = "/dev/v4l-subdev2"   # the MIPI camera's sensor, as in the extended firmware's and Bespok3d's init scripts
+def _v4l2(args):
+    _, o, e = ssh().exec_command(f"v4l2-ctl -d {V4L2_DEV} {args}", timeout=10)
+    out = o.read().decode(errors="replace"); err = e.read().decode(errors="replace")
+    if o.channel.recv_exit_status() != 0: raise RuntimeError(f"v4l2-ctl {args}: {(err or out).strip()[:200]}")
+    return out
+
+def _v4l2_list():
+    """{name: {name, value, min, max}} from lines like 'analogue_gain 0x009e0903 (int) : min=64 max=8192 step=1 default=64 value=858'"""
+    import re
+    out = {}
+    for l in _v4l2("--list-ctrls").splitlines():
+        m = re.match(r"\s*(\w+) 0x[0-9a-f]+ \(\w+\)\s*:(.*)", l)
+        if not m: continue
+        kv = {k: int(v) for k, v in re.findall(r"\b(min|max|value)=(-?\d+)", m.group(2))}
+        if "value" in kv: out[m.group(1)] = dict(name=m.group(1), **kv)
+    return out
+
+_via = [None, ""]   # (host, "http" | "ssh" | "" = no exposure control)
+def control_via(refresh=False):
+    """how this printer's exposure is set"""
+    if _via[0] == HOST and not refresh: return _via[1]
+    via = ""
+    for k in range(3):   # a Wi-Fi hiccup must not cost a scan its brackets; an HTTP error is an answer: not there
+        try: via = "http" if _control_list() else ""; break
+        except urllib.error.HTTPError: break
+        except Exception: time.sleep(1)
+    if not via:
+        try: via = "ssh" if {"exposure", "analogue_gain"} <= set(_v4l2_list()) else ""
+        except Exception: pass   # no SSH login, no v4l2-ctl, another sensor
+    _via[:] = [HOST, via]; return via
+
 class CameraControl:
-    def __init__(self): self.url = HOST + "/webcam/control"; self._id = 0
+    def __init__(self): self._id = 0
     def rpc(self, method, params=None):
+        if control_via() == "ssh":
+            if method == "set": _v4l2("--set-ctrl=" + ",".join(f"{k}={int(v)}" for k, v in params["controls"].items())); return {}
+            C = _v4l2_list()
+            return {"controls": list(C.values())} if method == "list" else {"values": {k: C[k]["value"] for k in params["controls"]}}
         self._id += 1; body = {"jsonrpc": "2.0", "id": self._id, "method": method}
         if params is not None: body["params"] = params
-        req = urllib.request.Request(self.url, data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
+        req = urllib.request.Request(HOST + "/webcam/control", data=json.dumps(body).encode(), headers={"Content-Type": "application/json"})
         r = json.load(urllib.request.urlopen(req, timeout=10))
         if "error" in r: raise RuntimeError(f"camera control {method}: {r['error']}")
         return r["result"]
@@ -305,13 +363,9 @@ def control_ok(timeout=4):
 def has_control():
     """exposure brackets are possible. Not the same as camera_mode() == "extended": Bespok3d's Camera HW Accel plugin puts
     the extended firmware's camera (snapshot, WebRTC, capture socket) on the stock firmware, but without /webcam/control
-    (503). Chosen in Setup ("Fast") it scans like the extended firmware, only without brackets."""
-    if camera_mode() != "extended": return False
-    for k in range(3):   # a Wi-Fi hiccup must not cost a scan its brackets; an HTTP error is an answer: no control
-        try: return _control_list()
-        except urllib.error.HTTPError: return False
-        except Exception: time.sleep(1)
-    return False
+    (503). Chosen in Setup ("Fast") it scans like the extended firmware, with the exposure set over SSH (control_via);
+    without an SSH login there are no brackets."""
+    return camera_mode() == "extended" and bool(control_via(refresh=True))
 
 def detect_camera():
     """which camera path this printer offers: 'extended' (snapshot + camera control), 'stock' or None"""

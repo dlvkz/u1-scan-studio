@@ -82,14 +82,12 @@ def _poll():
 # without either, sweeps take HTTP snapshots (capture_step_sweep.py): slower, any firmware.
 # 2026-12-25: Bespok3d's Camera HW Accel plugin serves the same /webcam and capture socket on the STOCK firmware, but no
 # /webcam/control, so the detection says "stock". Setup's Camera choice (settings.json camera_mode: "" = automatic,
-# "extended" = fast, "stock") overrides it; exposure control is checked separately (CAMERA["control"], u1io.has_control).
+# "extended" = fast, "stock") overrides it; exposure control is checked separately (CAMERA["control"], u1io.has_control):
+# there it goes over SSH.
 CAMERA = dict(mode=None, t=0.0, busy=False, local_rec=False, control=False)
 def ssh_ok():
     try:
-        import paramiko
-        c = paramiko.SSHClient(); c.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-        c.connect(u1io.HOST.split("//")[-1].split(":")[0], username=os.environ.get("U1_SSH_USER", "root"), password=os.environ.get("U1_SSH_PASS", "snapmaker"),
-                  timeout=6, allow_agent=False, look_for_keys=False, banner_timeout=6, auth_timeout=6)
+        c = u1io.ssh_connect(timeout=6)
         _, o, _ = c.exec_command("test -S /tmp/capture-mipi-mjpeg.sock && echo yes", timeout=6); ok = o.read().strip() == b"yes"
         if ok: c.open_sftp().close()   # the recorder is copied over and its frames fetched by SFTP: not every SSH server has it
         c.close(); return ok
