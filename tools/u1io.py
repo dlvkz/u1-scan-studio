@@ -233,8 +233,8 @@ def ssh():
 # brings control-v4l2.py along but starts it only with a "camera-controls" plugin, which is not published (2026-12-25).
 # v4l2-ctl itself comes with Snapmaker's firmware (seen on 2.2.0.262: /usr/bin, file time = the firmware's build time).
 V4L2_DEV = "/dev/v4l-subdev2"   # the MIPI camera's sensor, as in the extended firmware's and Bespok3d's init scripts
-def _v4l2(args):
-    _, o, e = ssh().exec_command(f"v4l2-ctl -d {V4L2_DEV} {args}", timeout=10)
+def _v4l2(args, times=1):
+    _, o, e = ssh().exec_command(" && sleep 0.03 && ".join([f"v4l2-ctl -d {V4L2_DEV} {args}"] * times), timeout=10)
     out = o.read().decode(errors="replace"); err = e.read().decode(errors="replace")
     if o.channel.recv_exit_status() != 0: raise RuntimeError(f"v4l2-ctl {args}: {(err or out).strip()[:200]}")
     return out
@@ -268,7 +268,7 @@ class CameraControl:
     def __init__(self): self._id = 0
     def rpc(self, method, params=None):
         if control_via() == "ssh":
-            if method == "set": _v4l2("--set-ctrl=" + ",".join(f"{k}={int(v)}" for k, v in params["controls"].items())); return {}
+            if method == "set": _v4l2("--set-ctrl=" + ",".join(f"{k}={int(v)}" for k, v in params["controls"].items()), params.get("times", 1)); return {}
             C = _v4l2_list()
             return {"controls": list(C.values())} if method == "list" else {"values": {k: C[k]["value"] for k in params["controls"]}}
         self._id += 1; body = {"jsonrpc": "2.0", "id": self._id, "method": method}
@@ -279,7 +279,11 @@ class CameraControl:
         return r["result"]
     def list(self): return {c["name"]: c for c in self.rpc("list")["controls"]}
     def get(self, names): return self.rpc("get", {"controls": list(names)})["values"]
-    def set(self, values): return self.rpc("set", {"controls": {k: int(v) for k, v in values.items()}})
+    def set(self, values, times=1):
+        """times: over SSH, send it that often within ~0.1 s, for when the auto exposure is still busy and may overwrite it"""
+        p = {"controls": {k: int(v) for k, v in values.items()}}
+        if times > 1 and control_via() == "ssh": p["times"] = times
+        return self.rpc("set", p)
 
 def restore_pending():
     """a previous run crashed with the camera changed: put the saved values back."""
@@ -294,7 +298,7 @@ class exposure_override:
         restore_pending(); self.orig = self.cc.get(self.values.keys())
         json.dump(self.orig, open(RESTORE_FILE, "w"))  # written before the change: a crash can always be repaired
         self.cc.set(self.values); return self.cc
-    def apply(self, values): self.cc.set(values)  # further changes inside the same override (keys must be a subset)
+    def apply(self, values, times=1): self.cc.set(values, times)  # further changes inside the same override (keys must be a subset)
     def __exit__(self, *exc):
         for k in range(5):
             try:
