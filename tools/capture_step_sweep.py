@@ -79,7 +79,7 @@ def main():
     zl = list(dict.fromkeys([float(round(z0 + sg * i * st)) for i in range(m + 1)] + [float(round(z1))])); n = len(zl)
     idx = []; t0 = time.time(); extra = 0; brk = []
     mults = [float(x) for x in arg(a, "--brackets", "").split(",") if x]
-    if mults and u1io.camera_mode() != "extended": mults = []   # brackets need the extended firmware's camera control
+    if mults and not u1io.has_control(): mults = []   # brackets need the camera control
     if u1io.camera_mode() == "stock": settle = max(settle, 1.4)   # the stock picture trails ~1.3 s
     fctx = cc = None
     if mults:
