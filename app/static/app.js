@@ -269,6 +269,11 @@ new ResizeObserver(drawOverlay).observe(gOverlay);
 
 // ------------------------------------------------------------------ jobs
 const LOGS = {};   // id -> {lines, n}
+async function copyText(t, msg) {   // the clipboard API, else the old way (a selected textarea)
+  try { await navigator.clipboard.writeText(t); }
+  catch { const a = document.createElement("textarea"); a.value = t; document.body.appendChild(a); a.select(); document.execCommand("copy"); a.remove(); }
+  toast(msg);
+}
 async function fetchLog(id) {
   const L = LOGS[id] || (LOGS[id] = { lines: [], n: 0 });
   const r = await api(`/api/jobs/${id}/log?since=${L.n}`); L.lines.push(...r.lines); L.n = r.n; return L;
@@ -306,7 +311,9 @@ async function renderJobs() {
   sb.textContent = j.kind === "process" ? "Stop processing" : j.kind === "repair" ? "Stop the repair" : "Stop (between strokes)";
   sb.onclick = async () => { if (!await ask({ title: "Stop this job?", text: j.printer ? "A scan stops before its next turn." : "", ok: "Stop", kind: "danger" })) return; try { toast((await post(`/api/jobs/${j.id}/stop`)).msg, 6000); } catch (e) { toast(e.message); } };
   const L = await fetchLog(j.id); const pre = $("#jobLog"); const atEnd = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 30;
-  pre.textContent = L.lines.slice(-3000).join("\n"); if (atEnd) pre.scrollTop = pre.scrollHeight;
+  // 2026-12-27 (issue #4, logs could not be copied): rewritten only when it changed, so a selection stays; Copy takes all of it
+  const t = L.lines.slice(-3000).join("\n"); if (pre.textContent !== t) { pre.textContent = t; if (atEnd) pre.scrollTop = pre.scrollHeight; }
+  $("#copyLog").onclick = () => copyText(L.lines.join("\n"), "Log copied");
 }
 
 // ------------------------------------------------------------------ scans
@@ -348,7 +355,7 @@ $("#impFile").onchange = async (e) => {
 };
 $("#expBtn").onclick = async () => {
   if (!CUR) return;
-  if (!await ask({ title: `Export ${CUR.name}?`, text: "Packs the scan into a .zip (several hundred MB) to build it on a PC with an NVIDIA graphics card (on Linux also AMD): there, My scans > Import scan.", ok: "Export" })) return;
+  if (!await ask({ title: `Export ${CUR.name}?`, text: "Packs the scan into a .zip (several hundred MB) to build it on a PC with an NVIDIA or AMD Radeon graphics card: there, My scans > Import scan.", ok: "Export" })) return;
   try {
     const j = await post(`/api/scans/${encodeURIComponent(CUR.name)}/export`); toast("exporting… (Jobs shows the progress)", 6000);
     const wait = setInterval(async () => {
@@ -467,7 +474,7 @@ $("#openBtn").onclick = async () => { if (!CUR) return; const b = $("#openBtn");
 const PROC_TIME = { quick: "about 7 min", standard: "about 12 min", fine: "about 20 min" };   // one pass (TURNTABLE.md "Plush flaps", 2026-11-20)
 $("#procBtn").onclick = async () => {
   if (!CUR) return;
-  if (GPU && GPU.checked && !GPU.ok) { await ask({ title: "No model building on this PC", text: `${GPU.why[0].toUpperCase() + GPU.why.slice(1)}. Export the scan and build it on a PC with an NVIDIA graphics card (on Linux also AMD) (there: My scans > Import scan).`, ok: "OK", cancel: null, kind: "warn" }); return; }
+  if (GPU && GPU.checked && !GPU.ok) { await ask({ title: "No model building on this PC", text: `${GPU.why[0].toUpperCase() + GPU.why.slice(1)}.${GPU.name ? "" : " Export the scan and build it on a PC with an NVIDIA or AMD Radeon graphics card (there: My scans > Import scan)."}`, ok: "OK", cancel: null, kind: "warn" }); return; }
   const det = $("#procDetail").value;
   const had = CUR.recons.some((r) => r.current);
   if (!await ask({ title: `Build the 3-D model of ${CUR.name}?`, text: `${det[0].toUpperCase() + det.slice(1)} detail, ${PROC_TIME[det]} on the GPU.${had ? " The current model is kept for comparison." : ""}`, ok: "Build" })) return;
@@ -801,8 +808,8 @@ let GPU = null;
   if (!GPU || !GPU.checked) { setTimeout(gpuTick, 3000); return; }
   if (!GPU.ok) {
     $("#gAuto").checked = false; $("#gAuto").disabled = true;
-    $("#gAutoHint").textContent = `No model building on this PC: ${GPU.why}. Scan here, then Export the scan (My scans) and build it on a PC with an NVIDIA graphics card (on Linux also AMD).`;
-    $("#gAutoHint").classList.remove("hidden"); $("#procBtn").title = "needs an NVIDIA graphics card on this PC (on Linux also AMD)"; renderGuide();
+    $("#gAutoHint").textContent = `No model building on this PC: ${GPU.why}. Scan here, then Export the scan (My scans) and build it on a PC with an NVIDIA or AMD Radeon graphics card.`;
+    $("#gAutoHint").classList.remove("hidden"); $("#procBtn").title = "needs an NVIDIA or AMD Radeon graphics card on this PC"; renderGuide();
     $("#procBtn").classList.remove("primary"); $("#expBtn").classList.add("primary");   // here: export is the way to a model
   }
 })();
@@ -1006,7 +1013,7 @@ function stepsFor(stage, phase, withRef) {
   return S.map((s, i) => `<li class="${i < cur ? "done" : i === cur ? "cur" : ""}">${s}</li>`).join("");
 }
 let gLogOpen = false;
-$("#gDetails").onclick = () => { gLogOpen = !gLogOpen; $("#gLog").classList.toggle("hidden", !gLogOpen); $("#gDetails").textContent = gLogOpen ? "Hide log" : "Show log"; renderGuide(); };
+$("#gDetails").onclick = () => { gLogOpen = !gLogOpen; $("#gLog").classList.toggle("hidden", !gLogOpen); $("#gDetails").textContent = gLogOpen ? "Hide log" : "Show log"; $("#gCopy").classList.toggle("hidden", !gLogOpen); renderGuide(); };
 const REF_USED = {};
 async function renderRun(pipe, loose) {
   const [name, P] = pipe || [loose.root, null];
@@ -1089,7 +1096,11 @@ async function renderRun(pipe, loose) {
     wb.innerHTML = `<b>Toolhead path not clear (${W.length}×)</b>Something may stick out towards the front.${w.image ? ` <a href="/api/file/${N}/${encodeURIComponent(w.image)}" data-lb="Toolhead path check">Picture</a>` : ""}`;
     wb.title = w.text; wb.classList.remove("hidden");
   } else wb.classList.add("hidden");
-  if (gLogOpen && job) { const L = await fetchLog(job.id); const pre = $("#gLog"); pre.textContent = L.lines.slice(-30).join("\n"); pre.scrollTop = pre.scrollHeight; }
+  if (gLogOpen && job) {
+    const L = await fetchLog(job.id); const pre = $("#gLog"), t = L.lines.slice(-30).join("\n");
+    if (pre.textContent !== t) { pre.textContent = t; pre.scrollTop = pre.scrollHeight; }   // unchanged: a selection stays (issue #4)
+    $("#gCopy").onclick = () => copyText(L.lines.join("\n"), "Log copied");
+  }
 }
 
 
