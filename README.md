@@ -229,7 +229,7 @@ comes back when you delete the repaired one.
 **Safety:** the app homes and moves the printer. Keep the bed centre empty when it asks you to, and keep hands
 out of the printer while it moves. **E-STOP** (top right) stops the printer at once.
 
-**Updates:** once a day the app asks GitHub for the latest release. When there is a newer one, a small **Update** chip
+**Updates:** when it starts, and then once an hour, the app asks GitHub for the latest release. When there is a newer one, a small **Update** chip
 appears in the header, and × hides it until the next version. Click it to install the update: the app downloads it,
 checks it against the release, closes, installs it and opens again; your scans and settings are kept (from 1.2.0 on,
 in the Windows and Linux installs; the Mac app and git folders open the release page instead).
@@ -273,8 +273,6 @@ Use **Export** in a scan's page. It packs the scan, with its backgrounds, into a
 - **Linux: snapshots instead of live video:** the app window on Linux cannot play the printer's H.264 video, so the
   Scan page shows snapshots, 2 per second. For live video, open `http://127.0.0.1:8765` in Chrome or Brave while
   the app runs (if another program uses port 8765, the app takes the next free one: 8766, ...; `desktop.log` names it).
-- **The window shows `{"detail":"Not Found"}` or another program's page (1.1.1 and older):** another program on the
-  PC uses port 8765. From 1.2.0 the app takes the next free port by itself.
 - **Linux: the window does not open:** run `u1-scan-studio` in a terminal to see why. Usually a system library is
   missing; `./setup.sh` in the program folder names them. Symbols such as ✋ need an emoji font
   (Ubuntu: `fonts-noto-color-emoji`).

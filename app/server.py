@@ -15,6 +15,13 @@ import numpy as np, cv2
 from fastapi import FastAPI, Request, HTTPException, Body
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
+import mimetypes
+# 2026-12-28 (issue #10): Python takes file types from the Windows registry, where some programs set .js to text/plain;
+# the window then refuses app.js (a module script) and the app hangs at start. The types of what the app serves, fixed
+for _t, _e in (("text/javascript", ".js"), ("text/javascript", ".mjs"), ("text/css", ".css"), ("text/html", ".html"),
+               ("image/svg+xml", ".svg"), ("image/png", ".png"), ("application/json", ".json"),
+               ("video/mp4", ".mp4"), ("video/webm", ".webm")):
+    mimetypes.add_type(_t, _e)
 
 APP = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.abspath(os.path.join(APP, ".."))
 TOOLS = os.path.join(ROOT, "tools"); TT = os.path.join(ROOT, "hardware", "turntable")
@@ -152,11 +159,15 @@ def _norm_host(h):
 
 # ---------------------------------------------------------------- version + update check
 # 2026-11-24 user: "add versioning to the app. notifying about updates from github releases. simple prompt, not
-# bothersome": GitHub's latest release, asked at most once a day in the background (no data sent beyond a plain request
+# bothersome": GitHub's latest release, asked in the background (no data sent beyond a plain request
 # with a generic User-Agent); a failed check (offline, no release yet) stays silent. The header shows a small chip
 # until the user dismisses that version (remembered in <data>/update.json). U1_NO_UPDATE_CHECK=1 turns it off.
+# 2026-12-28 user: "once every time the app is started, and then every hour" (was: at most once a day, so a release
+# could take a day or more to show): the first ask after the app starts checks, then one check an hour (GitHub allows 60
+# an hour without a login); the window asks the server every 10 minutes.
 from version import VERSION, REPO
-UPD_FILE = os.path.join(u1paths.DATA, "update.json"); UPD_LOCK = threading.Lock(); UPD_DAY = 24 * 3600
+UPD_FILE = os.path.join(u1paths.DATA, "update.json"); UPD_LOCK = threading.Lock(); UPD_EVERY = 3600; UPD_RAN = [False]
+def _upd_due(d): return not UPD_RAN[0] or time.time() - d.get("checked", 0) >= UPD_EVERY
 
 def _vtuple(v):
     """'v0.10.2' -> (0, 10, 2); anything unparseable sorts lowest"""
@@ -176,8 +187,8 @@ def _upd_save(d):
 def _upd_check():
     with UPD_LOCK:
         d = _upd_load()
-        if time.time() - d.get("checked", 0) < UPD_DAY: return
-        d["checked"] = time.time(); _upd_save(d)   # once a day, even when the check fails
+        if not _upd_due(d): return
+        UPD_RAN[0] = True; d["checked"] = time.time(); _upd_save(d)   # once an hour, even when the check fails
     try:
         rq = urllib.request.Request(f"https://api.github.com/repos/{REPO}/releases/latest",
                                     headers={"Accept": "application/vnd.github+json", "User-Agent": f"U1-Scan-Studio/{VERSION}"})
@@ -191,7 +202,7 @@ def _upd_check():
 @app.get("/api/version")
 def version_get():
     d = _upd_load(); latest = d.get("latest") or ""
-    if not os.environ.get("U1_NO_UPDATE_CHECK") and time.time() - d.get("checked", 0) >= UPD_DAY:
+    if not os.environ.get("U1_NO_UPDATE_CHECK") and _upd_due(d):
         threading.Thread(target=_upd_check, daemon=True).start()
     newer = bool(latest) and _vtuple(latest) > _vtuple(VERSION)
     return dict(version=VERSION, latest=latest or None, url=d.get("url") if newer else None,

@@ -35,12 +35,13 @@ const store = {   // per-viewer settings (overlay layers, detail, custom values)
 };
 const QS = new URLSearchParams(location.search);
 // version + update chip (2026-11-24 user: "notifying about updates from github releases. simple prompt, not bothersome"):
-// the server checks GitHub at most once a day; a newer release shows a small header chip until dismissed for that version
-let VER = null;
+// the server checks GitHub when the app starts and then once an hour (2026-12-28); a newer release shows a small header
+// chip until dismissed for that version
+let VER = null, UPD_BUSY = false;
 async function checkVersion() {
   try {
     const v = VER = await api("/api/version"); $("#appVer").textContent = "v" + v.version;
-    if (v.update) {
+    if (v.update && !UPD_BUSY) {
       $("#updOpen").textContent = `Update: v${v.latest}`; $("#updChip").classList.remove("hidden");
       $("#updOpen").title = v.install ? "Install the update" : "Open the release page to download it";
     }
@@ -57,18 +58,19 @@ $("#updOpen").onclick = async (e) => {
       : "The app downloads the update, closes, installs it and opens again (up to a few minutes if new components are needed). Scans and settings are kept." });
   if (a === false) return openRelease();
   if (!a) return;
-  let st;
-  try { st = await post("/api/version/install"); } catch (err) { return toast(err.message, 8000); }
+  let st; UPD_BUSY = true;
+  try { st = await post("/api/version/install"); } catch (err) { UPD_BUSY = false; return toast(err.message, 8000); }
   while (st.phase === "download") {
     const pc = st.total ? Math.round(st.got / st.total * 100) : 0;
     $("#updOpen").textContent = `Downloading v${VER.latest}… ${pc} %`;
     await new Promise((r) => setTimeout(r, 700)); try { st = await api("/api/version/install"); } catch { break; }
   }
   if (st.phase === "install") { $("#updOpen").textContent = "Installing…"; toast("installing the update: the app closes and opens again", 10000); }
-  else { $("#updOpen").textContent = `Update: v${VER.latest}`; toast("update not installed: " + (st.msg || "no answer from the app"), 10000); }
+  else { UPD_BUSY = false; $("#updOpen").textContent = `Update: v${VER.latest}`; toast("update not installed: " + (st.msg || "no answer from the app"), 10000); }
 };
 $("#updX").onclick = async () => { $("#updChip").classList.add("hidden"); try { await post("/api/version/dismiss"); } catch {} };
-checkVersion(); setTimeout(checkVersion, 20000);   // the first start's check runs in the background: look again shortly
+checkVersion(); setTimeout(checkVersion, 20000);   // the start's check runs in the background: look again shortly
+setInterval(checkVersion, 10 * 60 * 1000);          // and every 10 minutes (the server asks GitHub at most once an hour)
 
 // ------------------------------------------------------------------ views (2026-11-20: "Camera & tools" is part of Scan)
 let view = "scan";
