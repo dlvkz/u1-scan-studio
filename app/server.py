@@ -893,8 +893,12 @@ class Job:
             eta = None if s.rc is not None or frac < 0.05 else round(el / frac * (1 - frac))
             return dict(phase=ph, frac=round(min(frac, 0.99 if s.rc is None else 1.0), 3), eta=eta, el=round(el))
         if s.kind == "process":
-            steps = [l[len("## step: "):] for _, l in M if l.startswith("## step: ")]; last = steps[-1] if steps else ""
+            T = [(t, l[len("## step: "):]) for t, l in M if l.startswith("## step: ")]; last = T[-1][1] if T else ""
             nice = next((v for k, v in STEP_TEXT.items() if last.startswith(k)), last or "Starting")
+            setup = lambda x: x.startswith(("packing", "cloud"))   # before a cloud build: takes a minute or many, so it counts neither as progress nor for the time left
+            steps = [x for _, x in T if not setup(x)]
+            if last and setup(last): return dict(phase=nice, frac=0.02, eta=None, el=round(el))
+            work = el - sum(t1 - t for (t, x), (t1, _) in zip(T, T[1:]) if setup(x))
             acc = 0.0; frac = 0.0
             for i, stp in enumerate(steps):
                 w = next((v for k, v in PROC_WEIGHTS.items() if stp.startswith(k)), 0.05)
@@ -906,7 +910,7 @@ class Job:
                     except (IndexError, ValueError): pass
                 frac = acc + w * part
             frac = min(0.99 if s.rc is None else 1.0, frac / max(1e-6, PROC_TOTAL(steps))); eta = None
-            if s.rc is None and frac > 0.08 and part != 0.1: eta = round(el / frac * (1 - frac))
+            if s.rc is None and frac > 0.08 and part != 0.1: eta = round(work / frac * (1 - frac))
             return dict(phase=nice, frac=round(frac, 3), eta=eta, el=round(el))
         if s.kind == "repair":
             last = next((l[len("## step: "):] for _, l in reversed(M) if l.startswith("## step: ")), "")
@@ -924,6 +928,14 @@ class Job:
         s.stop_requested = True
         if s.printer:   # between strokes only: tt_scan.py checks <root>/STOP before each stroke and each sweep
             open(os.path.join(s.root, "STOP"), "w").write("app"); return "stop requested: the scan stops before its next stroke or sweep"
+        if "cloud_build.py" in " ".join(s.cmd) and os.name != "nt":   # Ctrl+C: it ends the rented GPU too; killed only if it hangs
+            import signal
+            try: os.killpg(s.p.pid, signal.SIGINT)
+            except ProcessLookupError: return "terminated"
+            def late():
+                try: s.p.wait(30)
+                except subprocess.TimeoutExpired: os.killpg(s.p.pid, signal.SIGKILL)
+            threading.Thread(target=late, daemon=True).start(); return "stopping the cloud build"
         if os.name == "nt": subprocess.run(["taskkill", "/PID", str(s.p.pid), "/T", "/F"], capture_output=True)
         else:   # its own process group (start_new_session): the job and the processes it started
             import signal
@@ -942,7 +954,8 @@ LIB_EST_MIN = 20
 PROC_WEIGHTS = {"build": 0.06, "carve": 0.06, "reconstruct pass 1": 0.55, "bake": 0.04, "reconstruct pass 2": 0.3, "mesh": 0.2, "trim": 0.03, "repair": 0.05}
 # 2026-11-20: processing is ONE pass by default (the movement corrections are learned in it; process_scan --passes 2
 # brings the bake + second pass back), so pass 2 / bake only count when they show up in the log (PROC_TOTAL)
-STEP_TEXT = {"build": "Preparing the photos", "carve": "Rough shape", "reconstruct pass 1": "Building the surface",
+STEP_TEXT = {"cloud: preparing": "Cloud: preparing (the first time takes some minutes)", "cloud: uploading": "Cloud: uploading the photos, waiting for a graphics card",
+             "cloud": "Cloud: fetching the finished model", "packing": "Packing the photos", "build": "Preparing the photos", "carve": "Rough shape", "reconstruct pass 1": "Building the surface",
              "bake": "Correcting for object movement", "reconstruct pass 2": "Refining the surface", "mesh": "Making the mesh and colors",
              "trim": "Removing the disc", "repair": "Repairing hidden places"}
 def PROC_TOTAL(steps):   # the expected total so far: a pass 2 only shows up once the movement check asks for it
@@ -971,8 +984,9 @@ def process_cmd(root, det, o=None):
     if o.get("passes") not in (None, ""): cmd += ["--passes", str(int(o["passes"]))]
     for k, t in (("voxel", float), ("budget", float), ("iters", int), ("res", float)):   # Custom detail (2026-11-20)
         if o.get(k) not in (None, ""): cmd += ["--" + k, str(t(float(o[k])))]
-    if o.get("skip_carve"): cmd += ["--skip-carve"]
-    return cmd, {"U1_CAMERA": u1paths.cam_file(), "U1_TT_LIGHT": "1"}
+    if o.get("cloud"): cmd[2] = os.path.join(TOOLS, "cloud_build.py")   # same options, run on a rented GPU
+    elif o.get("skip_carve"): cmd += ["--skip-carve"]
+    return cmd, {"U1_CAMERA": u1paths.cam_file(), "U1_TT_LIGHT": "1", **(CLOUD_ENV if o.get("cloud") else {})}
 
 def repair_cmd(root, o):
     """tools/repair_mesh.py on one model; o["marks"]: painted places [[x, y, z, radius mm], ...], none: automatic"""
@@ -985,6 +999,38 @@ def repair_cmd(root, o):
         if M.ndim != 2 or M.shape[1] != 4 or len(M) > 20000 or not np.isfinite(M).all() or M[:, 3].min() <= 0 or M[:, 3].max() > 50: raise HTTPException(400, "bad marks")
         f = os.path.join(root, "repair_marks.json"); json.dump(M.round(2).tolist(), open(f, "w")); cmd += ["--marks", f]
     return cmd
+
+# ------------------------------------------------------------------ optional: build on a rented GPU (tools/cloud_build.py)
+CLOUD_FILE = os.path.join(u1paths.DATA, "modal.toml")   # the user's Modal API token, only in the data folder
+CLOUD_ENV = {"MODAL_CONFIG_PATH": CLOUD_FILE}
+def cloud_state():
+    import importlib.util
+    return dict(installed=importlib.util.find_spec("modal") is not None, token=os.path.exists(CLOUD_FILE))
+def cloud_need():
+    c = cloud_state()
+    if not c["installed"]: raise HTTPException(409, "the cloud option is not installed: run the setup again")
+    if not c["token"]: raise HTTPException(409, "no Modal API token yet")
+
+@app.get("/api/cloud")
+def cloud_get(): return cloud_state()   # never the token itself
+
+@app.post("/api/cloud")
+def cloud_set(b: dict = Body(...)):
+    """check the token with Modal, then store it"""
+    tid, sec = str(b.get("token_id") or "").strip(), str(b.get("token_secret") or "").strip()
+    if not re.fullmatch(r"ak-[A-Za-z0-9]+", tid) or not re.fullmatch(r"as-[A-Za-z0-9]+", sec): raise HTTPException(400, "the token ID starts with ak-, the secret with as-")
+    if not cloud_state()["installed"]: cloud_need()
+    # through the environment, not the command line: that is visible to other programs
+    r = subprocess.run([PY, "-c", "import os, modal\nmodal.Client.from_credentials(os.environ['T_ID'], os.environ['T_SEC']).hello()"], env={**os.environ, **CLOUD_ENV, "T_ID": tid, "T_SEC": sec},
+                       capture_output=True, text=True, timeout=60, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    if r.returncode != 0: raise HTTPException(400, "Modal did not accept the token: " + (r.stderr.strip().splitlines() or ["?"])[-1][:200])
+    with open(os.open(CLOUD_FILE + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f: f.write(f'[default]\ntoken_id = "{tid}"\ntoken_secret = "{sec}"\nactive = true\n')
+    os.replace(CLOUD_FILE + ".tmp", CLOUD_FILE); return cloud_state()
+
+@app.post("/api/cloud/forget")
+def cloud_forget():
+    if os.path.exists(CLOUD_FILE): os.remove(CLOUD_FILE)
+    return cloud_state()
 
 # ------------------------------------------------------------------ guided flow (2026-11-18, user: "more streamlined,
 # more approachable"): scan -> reference pass only if no empty-table library covers the scan's heights (the user is
@@ -1569,6 +1615,7 @@ async def job_start(req: Request):
     for j in JOBS.values():
         if j.running() and (j.printer and printer): raise HTTPException(409, f"printer job {j.id} is running")
         if j.running() and (not j.printer and not printer): raise HTTPException(409, f"processing job {j.id} is running (one GPU job at a time)")
+    if kind == "scan" and o.get("cloud"): cloud_need()   # before the printer moves, not after the scan
     if printer:
         if STATUS.get("print_state") in ("printing", "paused"): raise HTTPException(409, "the printer is printing")
         if kind in ("scan", "reference", "library"):
@@ -1593,8 +1640,9 @@ async def job_start(req: Request):
         env = {"U1_CAMERA": u1paths.cam_file()}
     elif kind == "process":
         if not os.path.isdir(root): raise HTTPException(404, "no such scan")
-        if GPU["checked"] and not GPU["ok"]:
-            raise HTTPException(409, f"Building the 3D model needs an NVIDIA or AMD Radeon graphics card ({GPU['why']}). Export the scan and build it on a PC that has one.")
+        if o.get("cloud"): cloud_need()
+        elif GPU["checked"] and not GPU["ok"]:
+            raise HTTPException(409, f"Building the 3D model needs an NVIDIA or AMD Radeon graphics card ({GPU['why']}). Export the scan and build it on a PC that has one, or build it in the cloud (Build on > Cloud).")
         det = o.get("detail") or "standard"   # processing preset (process_scan.py DETAIL)
         if det not in ("quick", "standard", "fine"): raise HTTPException(400, "detail: quick, standard or fine")
         cmd, env = process_cmd(root, det, o)
@@ -1610,9 +1658,10 @@ def start_job(kind, cmd, root, printer, env, o):
     j.iters = int(float(o.get("iters") or 0)) or {"quick": 2500, "standard": 5000, "fine": 6000}.get(j.detail, 6000)
     JOBS[jid] = j
     if kind == "scan" and o.get("auto_process"):   # guided flow: scan -> (reference pass) -> process, see pipeline_tick
+        if o.get("cloud"): o["process"] = dict(o.get("process") or {"detail": j.detail}, cloud=True)
         po = o.get("process") or None   # Custom: the build settings (detail preset + overrides) for the process step
         PIPE[os.path.basename(root)] = dict(detail=(po or {}).get("detail") or j.detail, stage="scan", job=jid, t=time.time(), popts=po,
-                                            custom=bool(po and set(po) - {"detail"} or any(k in o for k in ("stations", "per", "z_step", "z_top", "z_end", "brackets", "trust_r"))))
+                                            custom=bool(po and set(po) - {"detail", "cloud"} or any(k in o for k in ("stations", "per", "z_step", "z_top", "z_end", "brackets", "trust_r"))))
     return j.brief()
 
 @app.post("/api/estop")
