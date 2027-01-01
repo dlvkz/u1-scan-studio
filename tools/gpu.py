@@ -1,5 +1,27 @@
 """The PyTorch device for model building: "cuda" (NVIDIA, or AMD with ROCm) or "mps" (Apple Silicon). OK: one of them is usable."""
 import os, importlib.util
+if os.name == "nt":
+    # 2027-01-01 (GitHub issue #11): torch.compile keeps its cache in %TEMP%\torchinductor_<user name> and Triton its own
+    # under the home folder; with a user name with an umlaut Triton reads that path back as UTF-8 and the build stopped
+    # (UnicodeDecodeError, reproduced here with USERNAME set so). Then both caches go to a folder with an ASCII path,
+    # before torch is imported; settings the user made themselves are kept. ASCII user names: nothing changes.
+    import tempfile, getpass
+    def _short(p):
+        try:
+            import ctypes; b = ctypes.create_unicode_buffer(1024)
+            return b.value if ctypes.windll.kernel32.GetShortPathNameW(p, b, 1024) else p
+        except Exception: return p
+    try: _user = getpass.getuser()
+    except Exception: _user = ""
+    if not (os.path.join(tempfile.gettempdir(), "torchinductor_" + _user).isascii() and os.path.expanduser("~").isascii()):
+        for _d in (tempfile.gettempdir(), _short(tempfile.gettempdir()), os.environ.get("ProgramData") or "", os.environ.get("PUBLIC") or ""):
+            _b = os.path.join(_d, "U1ScanStudio_torch")
+            if not _d or not _b.isascii(): continue
+            try: os.makedirs(_b, exist_ok=True)
+            except OSError: continue
+            os.environ.setdefault("TORCHINDUCTOR_CACHE_DIR", os.path.join(_b, "inductor"))
+            os.environ.setdefault("TRITON_CACHE_DIR", os.path.join(_b, "triton", "cache")); os.environ.setdefault("TRITON_HOME", _b)
+            break
 import torch
 HIP = bool(getattr(torch.version, "hip", None))   # AMD ROCm PyTorch: the card shows as a "cuda" device
 if HIP and os.name == "nt":

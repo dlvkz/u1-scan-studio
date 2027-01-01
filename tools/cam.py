@@ -7,6 +7,25 @@ Params dict: pos (3), ypr (yaw, pitch, roll in deg), f (px), c (cx, cy), dist (k
 import json, os
 import numpy as np, cv2
 
+# 2027-01-01 (GitHub issue #11): on Windows cv2.imread / cv2.imwrite cannot open a path with letters outside the ANSI
+# code page's ASCII part (a user name with an umlaut: the data folder and the program folder are under it); imread then
+# returns None and calibration, scans and builds fail. Every process of the app imports this module (directly or via
+# track, carve_multi, neus_recon), so both are replaced here, once: such paths are read and written as bytes by Python
+# and decoded / encoded by OpenCV. ASCII paths still go to OpenCV's own functions, unchanged.
+if os.name == "nt" and not hasattr(cv2, "_u1_imread"):
+    cv2._u1_imread, cv2._u1_imwrite = cv2.imread, cv2.imwrite
+    def _imread(path, flags=cv2.IMREAD_COLOR):
+        if str(path).isascii(): return cv2._u1_imread(path, flags)
+        try: data = np.fromfile(path, np.uint8)
+        except OSError: return None
+        return cv2.imdecode(data, flags) if data.size else None
+    def _imwrite(path, img, params=None):
+        if str(path).isascii(): return cv2._u1_imwrite(path, img, params if params is not None else [])
+        ok, buf = cv2.imencode(os.path.splitext(str(path))[1], img, params if params is not None else [])
+        if ok: buf.tofile(path)
+        return bool(ok)
+    cv2.imread, cv2.imwrite = _imread, _imwrite
+
 W, H = 1920, 1080
 
 def rot(ypr):

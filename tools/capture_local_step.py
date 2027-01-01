@@ -25,6 +25,7 @@ import os, sys, json, time
 import numpy as np, cv2
 HERE = os.path.dirname(os.path.abspath(__file__)); sys.path.insert(0, HERE)
 import u1io, printer_rec
+import cam   # 2027-01-01 (issue #11): its cv2.imread for paths with non-ASCII letters (the frames below)
 from capture_step_sweep import exposure_for, CONTROLS
 
 def arg(a, k, d): return type(d)(a[a.index(k) + 1]) if k in a else d

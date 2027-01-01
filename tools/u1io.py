@@ -330,6 +330,7 @@ class exposure_override:
 CAMERA_MODE = os.environ.get("U1_CAMERA_MODE", "")   # "extended" | "stock"; "" = detected on first use
 STOCK_PATH = "/server/files/camera/monitor.jpg"
 WAKE_EVERY = 120.0   # re-send start_monitor this often while frames are wanted (one wake lasts ~6 min)
+WAKE_GAP = 4.0      # no new frame: at most one forced start_monitor this often
 _wake = [0.0]; _seen = [None, 0.0]   # last stock bytes digest, time it was first seen
 SOI, EOI = bytes([0xFF, 0xD8]), bytes([0xFF, 0xD9])
 
@@ -452,7 +453,7 @@ def snapshot(timeout=10.0, new=False):
     if mode == "stock":
         try: return _stock_snapshot(timeout, new)
         except RuntimeError:
-            if not fast_ok(3): raise
+            if not fast_ok(3): print(f"camera: fast camera /webcam/snapshot.jpg: {_probe('/webcam/snapshot.jpg')}", flush=True); raise
             set_mode("extended", "no stock picture, the fast camera answers: using it"); return _fast_snapshot(timeout)
     raise RuntimeError(f"no camera found on {HOST or '(no printer set up)'} (neither the extended firmware's /webcam nor the stock camera service)")
 
@@ -465,17 +466,34 @@ def _fast_snapshot(timeout):
     if not jpeg_ok(b): raise RuntimeError("camera returned no picture")
     return b
 
+def _probe(path):
+    """one look at a camera URL for the log: HTTP status, size, whole JPEG or not, Last-Modified"""
+    try:
+        r = urllib.request.urlopen(HOST + path + f"?t={time.time():.3f}", timeout=5); b = r.read()
+        return f"HTTP {r.status}, {len(b)} bytes, {'a whole JPEG' if jpeg_ok(b) else 'not a whole JPEG'}" + \
+               (f", last modified {r.headers['Last-Modified']}" if r.headers.get("Last-Modified") else "")
+    except urllib.error.HTTPError as e: return f"HTTP {e.code}"
+    except Exception as e: return f"no answer ({type(e).__name__})"
+
 def _stock_snapshot(timeout, new):
-    stock_wake(); t0 = time.time()
+    woke = [stock_wake()]; t0 = lw = time.time(); got = [0, 0]   # pictures read, new pictures; lw: last forced wake
     import hashlib
     while time.time() - t0 < timeout:
         b = _get(STOCK_PATH)
         if jpeg_ok(b):
-            h = hashlib.md5(b).digest()
+            got[0] += 1; h = hashlib.md5(b).digest()
             if h != _seen[0]: _seen[0], _seen[1] = h, time.time(); return b
             if not new and time.time() - _seen[1] < 2.0: return b   # the same frame, but recent (5 fps source)
-            if time.time() - _seen[1] > 2.0: stock_wake(force=True)   # no new frame for 2 s: the monitor went to sleep
+            # no new frame for 2 s: the monitor went to sleep; wake it, but at most every WAKE_GAP s (2027-01-01, issue #13:
+            # after 2 s this sent a wake on every read, ~20 in 3 s, which may keep a slow-starting service from ever
+            # writing a picture; firmware 2.2.0 dropped a photo capture speed-up)
+            if time.time() - _seen[1] > 2.0 and time.time() - lw > WAKE_GAP: lw = time.time(); woke.append(stock_wake(force=True))
         time.sleep(0.05)
+    # 2027-01-01 (GitHub issue #13: firmware 2.2.0 gave the first picture, then none during calibration): what the stock
+    # camera service did, for the log (the wake calls, the picture file, when the last new picture came)
+    print(f"camera: stock camera details: wake calls {sum(map(bool, woke))} of {len(woke)} answered; {got[0]} whole pictures in "
+          f"{timeout:.0f} s, none new; " + (f"the last new one {time.time() - _seen[1]:.0f} s ago" if _seen[0] else "no picture before"), flush=True)
+    print(f"camera: {STOCK_PATH}: {_probe(STOCK_PATH)}", flush=True)
     raise RuntimeError("camera: no new picture from the printer (stock camera service asleep?)")
 
 def picture_lag():
