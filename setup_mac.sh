@@ -11,7 +11,7 @@ PY="$APP/.venv/bin/python"
 # and the window did not open on macOS 27 until the reporter switched to 3.11 (PyObjC 13). An older .venv is replaced
 [ -x "$PY" ] && ! "$PY" -c "import sys; sys.exit(sys.version_info[:2] != (3, 11))" 2>/dev/null && { echo "Replacing the Python $("$PY" -c "import sys; print(sys.version.split()[0])" 2>/dev/null) environment with 3.11"; rm -rf .venv; }
 [ -x "$PY" ] || uv venv .venv --python 3.11 --managed-python
-uv pip install --python "$PY" -r requirements.txt -r requirements-gpu-mac.txt
+uv pip install --python "$PY" -r requirements.txt -r requirements-gpu-mac.txt -r requirements-cloud.txt
 "$PY" tools/gpu.py
 
 B="$APP/dist/U1 Scan Studio.app/Contents"; mkdir -p "$B/MacOS" "$B/Resources"

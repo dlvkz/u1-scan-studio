@@ -213,7 +213,7 @@ let TRACK = null, trackT = 0, trackBusy = false, nTrack = 0, t0Track = performan
 const grab = document.createElement("canvas");
 async function trackOnce() {
   if (trackBusy || view !== "scan") return;
-  if (performance.now() - trackT < 3000 && JOBS.some((j) => j.running && !j.printer)) return;   // a build needs the processor: one look every 3 s
+  if (performance.now() - trackT < 3000 && JOBS.some((j) => j.running && !j.printer && !j.cmd.includes("cloud_build.py"))) return;   // a build needs the processor: one look every 3 s
   const el = source === "webrtc" ? gVideo : gSnap;
   const w = source === "webrtc" ? gVideo.videoWidth : gSnap.naturalWidth, h = source === "webrtc" ? gVideo.videoHeight : gSnap.naturalHeight;
   if (!w || !h) return;
@@ -473,14 +473,38 @@ async function openScan(name) {
 }
 $("#openBtn").onclick = async () => { if (!CUR) return; const b = $("#openBtn"); b.disabled = true; const t = setTimeout(() => toast("preparing the model files…", 15000), 600);
   try { toast((await post(`/api/open/${encodeURIComponent(CUR.name)}`)).msg); } catch (e) { toast(e.message); } clearTimeout(t); b.disabled = false; };
+// ------------------------------------------------------------------ build here (default) or on a rented GPU (tools/cloud_build.py)
+let cloudOn = store.get("cloud", false);
+const showBuildOn = () => $$(".buildOn").forEach((s) => { s.value = cloudOn ? "cloud" : ""; });
+const setBuildOn = (v) => { cloudOn = v; store.set("cloud", v); showBuildOn(); showGpu(); };
+function cloudToken(state) {   // the token dialog; true once a token is stored
+  return new Promise((res) => {
+    const d = $("#cloudDlg"), done = (v) => { $("#cloudId").value = $("#cloudSec").value = $("#cloudErr").textContent = ""; d.close(); res(v); };
+    if (!state.installed) $("#cloudErr").textContent = "Not installed yet: run the setup again.";
+    $("#cloudForget").classList.toggle("hidden", !state.token);
+    $("#cloudForget").onclick = async () => { await post("/api/cloud/forget"); done(false); };
+    $("#cloudCancel").onclick = () => done(state.token); d.oncancel = (e) => { e.preventDefault(); done(state.token); };
+    $("#cloudForm").onsubmit = async (e) => {
+      e.preventDefault(); $("#cloudOk").disabled = true; $("#cloudErr").textContent = "checking…";
+      try { await post("/api/cloud", { token_id: $("#cloudId").value, token_secret: $("#cloudSec").value }); done(true); } catch (err) { $("#cloudErr").textContent = err.message; }
+      $("#cloudOk").disabled = false;
+    };
+    d.showModal();
+  });
+}
+$$(".buildOn").forEach((s) => s.onchange = async () => {
+  if (!s.value) return setBuildOn(false);
+  try { setBuildOn(await cloudToken(await api("/api/cloud"))); } catch (e) { setBuildOn(false); toast(e.message, 6000); }   // always shown: also the way to change or remove the token
+});
+showBuildOn();
 const PROC_TIME = { quick: "about 7 min", standard: "about 12 min", fine: "about 20 min" };   // one pass (TURNTABLE.md "Plush flaps", 2026-11-20)
 $("#procBtn").onclick = async () => {
   if (!CUR) return;
-  if (GPU && GPU.checked && !GPU.ok) { await ask({ title: "No model building on this PC", text: `${GPU.why[0].toUpperCase() + GPU.why.slice(1)}.${GPU.name ? "" : " Export the scan and build it on a PC with an NVIDIA or AMD Radeon graphics card (there: My scans > Import scan)."}`, ok: "OK", cancel: null, kind: "warn" }); return; }
+  if (!cloudOn && GPU && GPU.checked && !GPU.ok) { await ask({ title: "No model building on this PC", text: `${GPU.why[0].toUpperCase() + GPU.why.slice(1)}.${GPU.name ? "" : " Export the scan and build it on a PC with an NVIDIA or AMD Radeon graphics card (there: My scans > Import scan). Or build it in the cloud: Build on > Cloud (Modal)."}`, ok: "OK", cancel: null, kind: "warn" }); return; }
   const det = $("#procDetail").value;
   const had = CUR.recons.some((r) => r.current);
-  if (!await ask({ title: `Build the 3-D model of ${CUR.name}?`, text: `${det[0].toUpperCase() + det.slice(1)} detail, ${PROC_TIME[det]} on the GPU.${had ? " The current model is kept for comparison." : ""}`, ok: "Build" })) return;
-  try { const j = await post("/api/jobs", { kind: "process", name: CUR.name, options: { detail: det } }); toast("building the 3-D model" + (j.kept?.length ? " (previous model kept)" : "")); showView("scan"); }
+  if (!await ask({ title: `Build the 3-D model of ${CUR.name}?`, text: `${det[0].toUpperCase() + det.slice(1)} detail, ${cloudOn ? "in the cloud: the photos are uploaded to modal.com, and Modal bills your account" : PROC_TIME[det] + " on the GPU"}.${had ? " The current model is kept for comparison." : ""}`, ok: "Build" })) return;
+  try { const j = await post("/api/jobs", { kind: "process", name: CUR.name, options: { detail: det, cloud: cloudOn } }); toast("building the 3-D model" + (j.kept?.length ? " (previous model kept)" : "")); showView("scan"); }
   catch (e) { toast("not started: " + e.message, 6000); }
 };
 
@@ -808,13 +832,17 @@ let GPU = null;
 (async function gpuTick() {   // checked once by the backend at start (~10 s: imports torch)
   try { GPU = await api("/api/gpu"); } catch {}
   if (!GPU || !GPU.checked) { setTimeout(gpuTick, 3000); return; }
-  if (!GPU.ok) {
-    $("#gAuto").checked = false; $("#gAuto").disabled = true;
-    $("#gAutoHint").textContent = `No model building on this PC: ${GPU.why}. Scan here, then Export the scan (My scans) and build it on a PC with an NVIDIA or AMD Radeon graphics card.`;
-    $("#gAutoHint").classList.remove("hidden"); $("#procBtn").title = "needs an NVIDIA or AMD Radeon graphics card on this PC"; renderGuide();
-    $("#procBtn").classList.remove("primary"); $("#expBtn").classList.add("primary");   // here: export is the way to a model
-  }
+  if (!GPU.ok) showGpu();
 })();
+function showGpu() {   // no usable graphics card: no build after the scan, unless it runs in the cloud
+  if (!GPU || !GPU.checked || GPU.ok) return;
+  const no = !cloudOn, auto = $("#gAuto");
+  if (no) auto.checked = false; else if (auto.disabled) auto.checked = true;
+  auto.disabled = no;
+  $("#gAutoHint").textContent = `No model building on this PC: ${GPU.why}. Scan here, then Export the scan (My scans) and build it on a PC with an NVIDIA or AMD Radeon graphics card. Or build it in the cloud: Build on > Cloud (Modal).`;
+  $("#gAutoHint").classList.toggle("hidden", !no); $("#procBtn").title = no ? "needs an NVIDIA or AMD Radeon graphics card on this PC" : ""; renderGuide();
+  $("#procBtn").classList.toggle("primary", !no); $("#expBtn").classList.toggle("primary", no);   // here: export is the way to a model
+}
 $("#gOverride").onchange = async (e) => {
   if (e.target.checked && !await ask({ title: "Override the checks?", text: "The scan can start with failed checks. Make sure the disc and the object are in place. It never starts while the printer prints.",
     ok: "Override", kind: "warn" })) e.target.checked = false;
@@ -997,7 +1025,7 @@ $("#gStart").onclick = async () => {
     $("#gPlaced").checked = true;
   }
   const o = gDet === "custom" ? customOptions() : { detail: gDet, drive: "front", local_rec: true };
-  o.auto_process = $("#gAuto").checked;
+  o.auto_process = $("#gAuto").checked; if (cloudOn) o.cloud = true;
   try {
     await post("/api/jobs", { kind: "scan", name, options: o });
     toast("scan started: the printer will move"); $("#gPlaced").checked = false; $("#gOverride").checked = false; guideTick(); pollStatus();
@@ -1044,7 +1072,7 @@ async function renderRun(pipe, loose) {
       <div class="btns"><button class="primary" id="gCont">Disc is empty: continue</button></div>`);
     $("#gCont").onclick = async () => { try { await post(`/api/pipeline/${N}/continue`); toast("empty-disc pass started"); guideTick(); } catch (e) { toast(e.message, 6000); } };
   } else if (P && stage === "process") {   // 2026-11-23 user: "there it should say scan done, printer is free to use now"
-    show("good", `<b>Scan done: the printer is free</b>Take the object off and use the printer as you like. The model builds on this PC.`);
+    show("good", `<b>Scan done: the printer is free</b>Take the object off and use the printer as you like. The model builds ${job && job.cmd.includes("cloud_build.py") ? "in the cloud" : "on this PC"}.`);
   } else if (P && stage === "done") {
     const kj = JOBS.filter((j) => j.root === name && j.kind === "process").slice(-1)[0];
     show("good", `<b>Your 3-D model is ready</b>${kj?.kept?.length ? `<span class="dim">Previous model kept for comparison.</span>` : ""}
@@ -1070,7 +1098,7 @@ async function renderRun(pipe, loose) {
     $("#gResume").onclick = async () => {
       try {
         const popts = P.popts || { detail: P.detail };
-        if (wasScan) await post("/api/jobs", { kind: "scan", name, options: { detail: P.detail, drive: "front", local_rec: true, auto_process: true, process: popts } });
+        if (wasScan) await post("/api/jobs", { kind: "scan", name, options: { detail: P.detail, drive: "front", local_rec: true, auto_process: true, process: popts, cloud: !!popts.cloud } });
         else await post("/api/jobs", { kind: "process", name, options: popts });
         toast("restarted"); guideTick();
       } catch (e) { toast(e.message, 6000); }

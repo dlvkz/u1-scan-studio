@@ -10,6 +10,7 @@ Windows 10/11, 64-bit, Linux x86_64 (Ubuntu 22.04 or newer, Debian 12, Fedora 36
 
 **Building the 3D model needs one of these:** an NVIDIA graphics card (CUDA; tested down to 4 GB), an AMD Radeon card
 (ROCm: on Linux, or on Windows an RX 7000 or RX 9000 series card), or a Mac with Apple Silicon.
+Without any of these, the model can be built [in the cloud](#building-in-the-cloud-optional) on a rented graphics card (optional).
 
 <p align="center">
   <img src="docs/media/scan_timelapse.gif" height="300" alt="The U1 camera's view during a scan, with the markers and the disc the app tracks in each photo">
@@ -93,6 +94,7 @@ was a median 0.035°, worst 0.16°.
 | RTX 3080 Ti, 12 GB (desktop) | about 14.5 min |
 | RTX 3050 Mobile, 4 GB | about 22 min (the app splits each training step to fit in 4 GB) |
 | Apple M4 Pro, 20-core GPU, 48 GB (MacBook Pro) | about 11.5 min (measured by the contributor of the Mac version) |
+| NVIDIA A10 in the cloud (Modal) | about 8 min for a 4 cm part, plus upload |
 
 Scanning itself takes about 14 min at Standard. Quick and Fine trade time for detail.
 
@@ -106,7 +108,7 @@ the app measures the height before each scan and refuses objects that are too ta
 - **Printer:** Snapmaker U1, on the same network as the PC. Stock firmware or the extended (paxx12) firmware.
 - **Filament:** Black and white PLA for the turntable (about 245 g; other colors work, less reliably).
 - **PC for scanning:** Any Windows PC, a Linux PC as above, or a Mac with Apple Silicon.
-- **PC for building the model:** An NVIDIA graphics card with CUDA (tested: RTX 3080 Ti 12 GB, RTX 3050 Mobile 4 GB; RTX 50 series cards get the CUDA 13.0 build of PyTorch and need driver 580 or newer), or on Linux an AMD Radeon card with ROCm (a user built a model on an RX 7900 XTX; your user needs to be in the `render` and `video` groups), or on Windows 10 or 11 an AMD Radeon RX 7000 or RX 9000 series card, or the Radeon 880M/890M/8040S–8060S of a Ryzen AI processor (AMD's PyTorch for Windows; AMD graphics driver 26.2.2 or newer), or a Mac with Apple Silicon (tested by its contributor on an M4 Pro, 48 GB). None of these: scan on this PC, then **Export** the scan and build it on a PC that has one.
+- **PC for building the model:** An NVIDIA graphics card with CUDA (tested: RTX 3080 Ti 12 GB, RTX 3050 Mobile 4 GB; RTX 50 series cards get the CUDA 13.0 build of PyTorch and need driver 580 or newer), or on Linux an AMD Radeon card with ROCm (a user built a model on an RX 7900 XTX; your user needs to be in the `render` and `video` groups), or on Windows 10 or 11 an AMD Radeon RX 7000 or RX 9000 series card, or the Radeon 880M/890M/8040S–8060S of a Ryzen AI processor (AMD's PyTorch for Windows; AMD graphics driver 26.2.2 or newer), or a Mac with Apple Silicon (tested by its contributor on an M4 Pro, 48 GB). None of these: [build in the cloud](#building-in-the-cloud-optional), or scan on this PC, then **Export** the scan and build it on a PC that has one.
 - **Internet:** During setup only (about 150 MB, plus about 3 GB for model building).
 
 ### Stock or extended firmware
@@ -158,6 +160,43 @@ libraries, install them with the `apt` or `dnf` line it prints. Uninstall: `~/.l
 run `./setup_mac.sh` in the folder. It makes `dist/U1 Scan Studio.app`, which can be moved to Applications; the git folder
 has to stay where it is. Models are built on the Mac's own GPU (Metal). macOS asks once whether the app may use the local
 network: allow it, or it cannot reach the printer. The Mac version was contributed by nightmare-rg.
+
+## Building in the cloud (optional)
+
+No suitable graphics card? *Build on > Cloud (Modal)* builds the model on a rented NVIDIA A10 at
+[modal.com](https://modal.com), with your own account there. It is off by default and works on Windows, Linux and macOS.
+Scanning stays as it is; only the model building moves.
+
+**Set it up once:**
+
+1. Create an account at [modal.com](https://modal.com) and add a payment method.
+2. Create an API token there: *Settings > API Tokens*. It has two parts, an ID (`ak-…`) and a secret (`as-…`).
+3. In the app, set **Build on** to **Cloud (Modal)** (Scan page, step 4, or a scan's page in **My scans**), paste both parts
+   and click **Save**. The app checks the token with Modal first.
+
+If the app says that the cloud option is not installed, run the setup again: it adds the `modal` package.
+
+**Build:** scan with *Build the 3-D model afterwards* on, or open a scan in **My scans** and click **Build the 3-D model**.
+**Jobs** shows the step, the progress and the time left. The finished model lands in the scan's folder like any other.
+
+**What happens:**
+
+1. This computer prepares the scan and packs its photos and backgrounds.
+2. Modal sets up the environment. The first time, and after an update of the app, this takes a few minutes. The libraries
+   and the steps after the training are tested here, before the graphics card starts.
+3. The packed scan is uploaded and the same build steps as on a PC run on the graphics card.
+4. The model comes back and the copy at Modal is deleted.
+
+**Cost:** Modal bills your account by the second. A 4 cm part at Standard took about 8 min plus upload and cost about $0.19
+(December 2026); larger objects and Fine cost more. A build that hangs is ended after 90 minutes.
+
+**After an error:** the trained data and the finished model stay at Modal until the model has arrived here. Build again with
+the same settings and it goes on from there, without computing (and billing) it again. Only a build that stopped during the
+training starts over. What a failed build left is deleted by the first cloud build that runs more than 7 days later.
+
+**Privacy:** the scan's photos leave your computer and go to Modal. The token is stored only on this computer, in the app's
+data folder (`modal.toml`; on Linux and macOS only your user can read it). To remove it, choose **Cloud (Modal)** again and
+click **Remove token**.
 
 ## The turntable on its own
 
@@ -260,7 +299,7 @@ Use **Export** in a scan's page. It packs the scan, with its backgrounds, into a
   off changes the photos the object is compared with.
 - **Camera not answering (stock firmware):** open the camera once on the printer's screen or in the Snapmaker app,
   then try again.
-- **Build button says it needs an NVIDIA or AMD Radeon graphics card:** export the scan and build it elsewhere. If the PC does
+- **Build button says it needs an NVIDIA or AMD Radeon graphics card:** export the scan and build it elsewhere, or choose *Build on > Cloud (Modal)*. If the PC does
   have one, run *Repair or add model building* from the Start menu (Linux: `./setup.sh --gpu yes` in
   the program folder).
 - **Windows, AMD card: "AMD's PyTorch does not see the graphics card":** update the AMD graphics driver (AMD Software:

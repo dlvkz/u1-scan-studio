@@ -34,7 +34,7 @@ $env:UV_CACHE_DIR = Join-Path $AppDir ".tools\cache"
 $Py = Join-Path $AppDir ".venv\Scripts\python.exe"
 if (-not (Test-Path $Py)) { Step "Python 3.10"; & $Uv venv .venv --python cpython-3.10-windows-x86_64 --managed-python; if ($LASTEXITCODE) { throw "uv venv failed" } }
 Step "Packages"
-& $Uv pip install --python $Py -r requirements.txt; if ($LASTEXITCODE) { throw "package install failed" }
+& $Uv pip install --python $Py -r requirements.txt -r requirements-cloud.txt; if ($LASTEXITCODE) { throw "package install failed" }
 
 # 3. model building: an NVIDIA graphics card (CUDA), or a recent AMD Radeon (2026-12-25)
 $hasNvidia = $null -ne (Get-Command nvidia-smi -ErrorAction SilentlyContinue)
@@ -87,7 +87,7 @@ if ($Gpu -eq "yes" -and $hasNvidia) {
     $seen = & $RPy -c "import torch; ok = torch.cuda.is_available(); print('AMD GPU:', ok, torch.cuda.get_device_name(0) if ok else '')"
     $seen = ($seen | Out-String).Trim(); Write-Host $seen
     if ($seen -notmatch "AMD GPU: True") { Write-Host "AMD's PyTorch does not see the card. Update the AMD graphics driver (AMD Software: Adrenalin Edition 26.2.2 or newer), restart the PC, then run Start menu > U1 Scan Studio > Repair or add model building." -ForegroundColor DarkYellow }
-} else { Write-Host "Model building not installed: this PC scans; export scans to build them on a PC with an NVIDIA card (or a recent AMD Radeon)." }
+} else { Write-Host "Model building not installed: this PC scans; export scans to build them on a PC with an NVIDIA card (or a recent AMD Radeon), or build in the cloud (Build on > Cloud)." }
 
 # 4. shortcuts
 if (-not $NoShortcut) {

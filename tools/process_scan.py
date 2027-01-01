@@ -19,7 +19,8 @@ sets the carve voxel, the pixel budget, the training length, the mesh resolution
 Progress lines start with "## " (the app shows them as the step); process.json gets the timing of every step.
 --build-only (2026-11-23): only the station build (CPU: layout + backgrounds into the scan folder), e.g. before
 exporting a scan to build it on a PC with an NVIDIA GPU (the other PC then needs no background library).
-usage: python process_scan.py <root> [--detail standard] [--passes N] [--skip-carve] [--moved-mm 1.5] [--moved-deg 1.0] [--build-only] [--no-repair]
+usage: python process_scan.py <root> [--detail standard] [--passes N] [--skip-carve] [--moved-mm 1.5] [--moved-deg 1.0] [--build-only] [--resume] [--no-repair]
+--resume: a finished training in the scan folder is used again (cloud_build.py, after an error behind the training)
 --no-repair (or U1_NO_REPAIR=1): step 6 is skipped (benchmarks against builds before the repair step)"""
 import os, sys, json, subprocess, time
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")   # 2026-12-24 (issue #4): NumPy 2.2.6's OpenBLAS 0.3.29 crashes (access violation) or hangs when several of our threads multiply at once (cam.project in the 8 clearance threads: here 2 crashes + 1 hang in 3 runs at the warp grid size); one BLAS thread per call avoids it. Before numpy; the jobs inherit it
@@ -168,7 +169,9 @@ def main():
     for p in range(1, passes + 1):
         od = f"neus_p{p}"; print(f"## step: reconstruct pass {p}", flush=True)
         warm = p > 1 and cfg.get("warm2", 0) > 0
-        timed(f"recon_p{p}", recon(od, "prep,train,eval", (["--reprep"] if p > 1 else []) + (["--init-from", f"neus_p{p - 1}"] if warm else []),
+        rp = os.path.join(root, od, "report.json")
+        if "--resume" in a and passes == 1 and os.path.exists(rp) and "heldout_psnr" in json.load(open(rp)): print("## already trained", flush=True)   # cloud_build.py
+        else: timed(f"recon_p{p}", recon(od, "prep,train,eval", (["--reprep"] if p > 1 else []) + (["--init-from", f"neus_p{p - 1}"] if warm else []),
                                    iters=int(cfg["iters"] * cfg["warm2"]) if warm else None))
         rep = json.load(open(os.path.join(root, od, "report.json"))); rows = movement(root, od, mm_lim, deg_lim)
         moved = [r["station"] for r in rows if r["moved"]]
